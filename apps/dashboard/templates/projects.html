@@ -1,0 +1,21 @@
+{% extends layout %}
+{% import "components.html" as ui %}
+{% block title %}Projects{% endblock %}
+{% block content %}
+{{ ui.page_header('Projects', 'A key reaches only the projects granted to it. An administrator key
+sees every project.', none) }}
+<div class="cards">
+  {% for project in projects %}
+  <article class="card">
+    <header><h3>{{ project.name }}</h3><code>{{ project.id }}</code></header>
+    <p>{{ project.description or 'No description.' }}</p>
+    <footer>
+      <a href="{{ prefix }}/runs?project_id={{ project.id }}">{{ counts.get(project.id, 0) }} run(s)</a>
+      <span class="meta">created {{ project.created_at|since }}</span>
+    </footer>
+  </article>
+  {% else %}
+  <p class="note">This key reaches no project yet.</p>
+  {% endfor %}
+</div>
+{% endblock %}

@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Workstation · {{ app_name }}</title>
+<link rel="stylesheet" href="{{ prefix }}/static/dashboard.css">
+<link rel="stylesheet" href="{{ prefix }}/static/workstation.css">
+<script>
+  // Applied before the first paint so the shell does not flash the other theme. Everything
+  // else on this page is rendered on the server.
+  (function () {
+    try {
+      var stored = localStorage.getItem('nexus-theme');
+      if (stored === 'light' || stored === 'dark') {
+        document.documentElement.dataset.theme = stored;
+      }
+    } catch (e) { /* a browser that refuses storage keeps the dark default */ }
+  })();
+</script>
+</head>
+<body class="workstation" data-prefix="{{ prefix }}" data-start="{{ start }}"
+      data-start-href="{{ start_href }}">
+<a class="skip" href="#workspace">Skip to the workspace</a>
+
+<header class="command-bar">
+  <a class="brand" href="{{ prefix }}">
+    <span class="brand-mark" aria-hidden="true"></span>
+    <span><strong>{{ app_name }}</strong><span class="brand-sub">workstation</span></span>
+  </a>
+
+  <button type="button" class="icon-button explorer-toggle" data-panel-toggle="explorer"
+          aria-expanded="true" aria-controls="explorer" title="Show or hide the explorer">
+    <span aria-hidden="true">▤</span><span class="button-text">Explorer</span>
+  </button>
+
+  <button type="button" class="command-search" data-open-palette
+          title="Search datasets, runs, models and pages (Ctrl+K)">
+    <span aria-hidden="true">⌕</span>
+    <span class="command-search-text">Search projects, data, experiments and results</span>
+    <kbd>Ctrl K</kbd>
+  </button>
+
+  <div class="command-actions">
+    {# Running an analysis is the point of the platform, so it leads, and the two steps that come
+       before it stand beside it. The panel and theme switches are a separate group: they change
+       what you look at, not what the platform does. #}
+    <div class="command-group" role="group" aria-label="Submit work">
+      <button type="button" class="icon-button run-action" data-open-create="run"
+              title="How an analysis is submitted">
+        <span aria-hidden="true">▶</span><span class="button-text">Run</span>
+      </button>
+      <button type="button" class="icon-button" data-open-create="dataset"
+              title="How a dataset is registered">
+        <span aria-hidden="true">⤓</span><span class="button-text">Import</span>
+      </button>
+      <button type="button" class="icon-button" data-open-create="project"
+              title="How a project is created">
+        <span aria-hidden="true">＋</span><span class="button-text">Project</span>
+      </button>
+      <button type="button" class="icon-button" data-export disabled
+              title="Downloads offered by what is open">
+        <span aria-hidden="true">⤒</span><span class="button-text">Export</span>
+      </button>
+    </div>
+    <div class="command-group command-views" role="group" aria-label="Panels">
+      <button type="button" class="icon-button" data-panel-toggle="bench" aria-expanded="true"
+              aria-controls="bench" title="Show or hide the activity panel">
+        <span aria-hidden="true">▭</span><span class="button-text">Activity</span>
+      </button>
+      <button type="button" class="icon-button" data-panel-toggle="inspector" aria-expanded="true"
+              aria-controls="inspector" title="Show or hide the inspector">
+        <span aria-hidden="true">▥</span><span class="button-text">Inspector</span>
+      </button>
+      <button type="button" class="icon-button" id="theme-toggle" aria-pressed="false"
+              title="Switch between the dark and light theme">
+        <span aria-hidden="true">◐</span><span class="button-text">Theme</span>
+      </button>
+    </div>
+    {% if viewer %}
+    <span class="chip" title="The key this browser is signed in with">{{ viewer.key.name }} · {{ viewer.key.role }}</span>
+    <form method="post" action="{{ prefix }}/signout" class="inline">
+      <button type="submit" class="icon-button">Sign out</button>
+    </form>
+    {% endif %}
+  </div>
+</header>
+
+<div class="shell" id="shell">
+  <nav class="explorer" id="explorer" aria-label="Research explorer">
+    <div class="explorer-head">
+      <label class="visually-hidden" for="tree-filter">Filter the explorer</label>
+      <input type="search" id="tree-filter" placeholder="Filter the tree" autocomplete="off"
+             spellcheck="false">
+      <div class="explorer-tools">
+        <button type="button" class="icon-button" data-tree="expand" title="Expand everything">
+          <span aria-hidden="true">⌄</span><span class="visually-hidden">Expand every branch</span>
+        </button>
+        <button type="button" class="icon-button" data-tree="collapse" title="Collapse everything">
+          <span aria-hidden="true">⌃</span><span class="visually-hidden">Collapse every branch</span>
+        </button>
+        <button type="button" class="icon-button" data-tree="compact" aria-pressed="false"
+                title="Icons only">
+          <span aria-hidden="true">▪</span><span class="visually-hidden">Show icons only</span>
+        </button>
+      </div>
+    </div>
+    <div class="tree-pinned" id="tree-pinned" hidden>
+      <h2>Pinned</h2>
+      <ul id="pinned-list"></ul>
+    </div>
+    {% import "panels/tree.html" as treeui %}
+    <ul class="tree" role="tree" aria-label="Research explorer" id="tree">
+      {% for node in tree %}{{ treeui.branch(node, icons, 0, start) }}{% endfor %}
+    </ul>
+    <p class="explorer-foot note">Counts are rows in this installation's database, for the
+    projects this key may read.</p>
+  </nav>
+
+  <div class="divider vertical" data-resize="explorer" role="separator" aria-orientation="vertical"
+       tabindex="0" aria-label="Resize the explorer"></div>
+
+  <main class="middle">
+    <div class="tab-strip" role="tablist" aria-label="Open resources" id="tab-strip"></div>
+    <nav class="crumbs" id="crumbs" aria-label="Where this is"></nav>
+
+    <div class="workspace" id="workspace" tabindex="-1">
+      <div class="workspace-status" id="workspace-status" role="status">Opening the workspace…</div>
+      <noscript>
+        <div class="panel">
+          <h2>The workstation needs JavaScript for its panels</h2>
+          <p>Every view is still a page of its own and renders on the server. Open the
+          <a href="{{ prefix }}/overview">overview</a>, the
+          <a href="{{ prefix }}/datasets">data observatory</a>, the
+          <a href="{{ prefix }}/runs">experiments</a> or any resource in the explorer on the
+          left; each link is a real address.</p>
+        </div>
+      </noscript>
+    </div>
+
+    <div class="divider horizontal" data-resize="bench" role="separator"
+         aria-orientation="horizontal" tabindex="0" aria-label="Resize the activity panel"></div>
+
+    <section class="bench" id="bench" aria-label="Activity">
+      {% include "panels/activity.html" %}
+    </section>
+  </main>
+
+  <div class="divider vertical" data-resize="inspector" role="separator"
+       aria-orientation="vertical" tabindex="0" aria-label="Resize the inspector"></div>
+
+  <aside class="inspector" id="inspector" aria-label="Inspector" aria-live="polite" tabindex="-1">
+    {% include "panels/inspector.html" %}
+  </aside>
+</div>
+
+<p class="shell-banner" role="note">
+  <strong>Research use only.</strong> Exploratory output that is not clinically validated.
+  Nothing here is a diagnosis, a treatment recommendation or a risk score for a person.
+  Read-only: analyses are submitted through the API or the command line.
+</p>
+
+<ul class="context-menu" id="context-menu" role="menu" hidden></ul>
+
+<div class="palette-backdrop" id="palette" hidden>
+  <div class="palette" role="dialog" aria-modal="true" aria-labelledby="palette-label">
+    <label class="visually-hidden" id="palette-label" for="palette-input">
+      Search datasets, runs, models, engines and pages
+    </label>
+    <input type="text" id="palette-input" autocomplete="off" spellcheck="false"
+           placeholder="Open a project, dataset, experiment, model, engine or page">
+    <ul class="palette-results" id="palette-results" role="listbox" aria-label="Results"></ul>
+    <p class="palette-foot note">↑ ↓ to move · Enter to open · Esc to close · every word has to
+    match, and <code>run:</code>, <code>dataset:</code>, <code>project:</code>,
+    <code>model:</code>, <code>engine:</code> or <code>page:</code> keeps that kind alone</p>
+  </div>
+</div>
+
+<div class="palette-backdrop" id="howto" hidden>
+  <div class="palette howto" role="dialog" aria-modal="true" aria-labelledby="howto-title">
+    <h2 id="howto-title">Submitted through the API, not from here</h2>
+    <p class="note">This interface reads the platform. Creating a project, registering a dataset
+    and submitting an analysis all change it, so they are done with a writer key through the API
+    or the command line. The commands below are the real ones.</p>
+    <pre id="howto-body"><code></code></pre>
+    <p><button type="button" class="ghost" data-close-dialog>Close</button></p>
+  </div>
+</div>
+
+<script src="{{ prefix }}/static/vendor/vega.min.js"></script>
+<script src="{{ prefix }}/static/vendor/vega-lite.min.js"></script>
+<script src="{{ prefix }}/static/vendor/vega-embed.min.js"></script>
+<script src="{{ prefix }}/static/figures.js"></script>
+<script src="{{ prefix }}/static/workstation.js"></script>
+</body>
+</html>

@@ -1,0 +1,133 @@
+{% extends layout %}
+{% import "components.html" as ui %}
+{% block title %}{{ run.kind }} run{% endblock %}
+{% block content %}
+{{ ui.page_header(run.kind.replace('_', ' ')|capitalize,
+   'Run ' ~ run.id ~ ' in project ' ~ project.name, (prefix + '/runs', 'all runs')) }}
+
+<div class="toolbar">
+  {{ ui.status_badge(run.status) }}
+  {% if run.report_key %}<a class="primary" href="{{ prefix }}/runs/{{ run.id }}/report">Read the report</a>{% endif %}
+  {% if run.report_key %}<a class="ghost" href="/api/v1/runs/{{ run.id }}/report">Download as Markdown</a>{% endif %}
+  <a class="ghost" href="{{ prefix }}/datasets/{{ dataset.slug }}">The dataset</a>
+  {% for name in run.tables %}
+  <a class="ghost" href="/api/v1/runs/{{ run.id }}/tables/{{ name }}.csv">The whole {{ name }} table</a>
+  {% endfor %}
+</div>
+{% if run.tables %}
+<p class="note">
+  A result holds the rows a page can show; the links above carry every row the run measured.
+</p>
+{% endif %}
+
+{% if run.status == 'failed' and run.error %}
+<section class="panel alert-panel">
+  <h3>This run failed</h3>
+  <p><strong>{{ run.error.get('code', 'error') }}</strong>: {{ run.error.get('message', '') }}</p>
+  {% if run.error.get('details') %}
+  <ul class="notes">{% for item in run.error['details'] %}<li>{{ item }}</li>{% endfor %}</ul>
+  {% endif %}
+</section>
+{% elif run.status in ('queued', 'running') %}
+<section class="panel">
+  <h3>{{ 'Waiting for a worker' if run.status == 'queued' else 'Running' }}</h3>
+  <p class="note">
+    {% if run.status == 'queued' %}
+      The API queues analyses and a worker executes them. Start one with
+      <code>uv run nexus worker</code>.
+    {% else %}
+      Current stage: <strong>{{ run.stage or 'starting' }}</strong>. Reload to see progress.
+    {% endif %}
+  </p>
+</section>
+{% endif %}
+
+{% for item in sections %}{{ ui.section(item) }}{% endfor %}
+
+{% if drawings %}
+<section class="stack" id="figures">
+  <h2>Interactive figures</h2>
+  <p class="lede">Drawn in your browser from the numbers this run stored. Drag to zoom, scroll to
+  pan, hover a mark for its values, and use the menu on each figure to save it as a picture.</p>
+  {% for item in drawings %}{{ ui.drawing(item, prefix, run.id) }}{% endfor %}
+</section>
+{% endif %}
+
+{% if run.models %}
+<section class="panel">
+  <h3>Models this run produced</h3>
+  <div class="table-scroll">
+    <table>
+      <thead><tr><th>Name</th><th>Primary</th><th>Metrics</th><th>Checksum</th><th>Card</th></tr></thead>
+      <tbody>
+        {% for model in run.models %}
+        <tr>
+          <td>{{ model.name }}</td>
+          <td>{{ 'yes' if model.is_primary else 'no' }}</td>
+          <td>
+            {% for name, value in model.metrics.items() %}
+              {% if value is number %}<span class="metric">{{ name }} {{ '%.3f'|format(value) }}</span>{% endif %}
+            {% endfor %}
+          </td>
+          <td><code title="{{ model.sha256 }}">{{ model.sha256[:12] }}…</code></td>
+          <td><a href="{{ prefix }}/models/{{ model.id }}/card">model card</a></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+
+<div class="columns">
+  <section class="panel">
+    <h3>Configuration</h3>
+    <p class="note">Stored with the run, so it can be repeated exactly.</p>
+    <dl class="rows">
+      {% for name, value in config_rows %}<div><dt><code>{{ name }}</code></dt><dd>{{ value }}</dd></div>{% endfor %}
+    </dl>
+    {% if engine %}
+    <p class="note">Every option of this engine, with its default, is on the
+      <a href="{{ prefix }}/engines">engines page</a>.</p>
+    {% endif %}
+  </section>
+
+  <section class="panel">
+    <h3>Reproducibility</h3>
+    <dl class="rows">
+      <div><dt>Dataset</dt><dd>
+        <a href="{{ prefix }}/datasets/{{ dataset.slug }}">{{ dataset.slug }}</a> v{{ version.version }}
+      </dd></div>
+      <div><dt>Content checksum</dt><dd><code>{{ version.content_sha256[:20] }}…</code></dd></div>
+      <div><dt>Code</dt><dd>
+        {{ provenance.get('code', {}).get('version', '—') }}
+        <code>{{ (provenance.get('code', {}).get('git_commit') or '')[:10] }}</code>
+        {% if provenance.get('code', {}).get('uncommitted_changes') %}
+          <span class="badge badge-warning"><span aria-hidden="true">!</span> uncommitted changes</span>
+        {% endif %}
+      </dd></div>
+      <div><dt>Machine</dt><dd>
+        {{ provenance.get('environment', {}).get('cpu_count', '—') }} cores ·
+        {{ provenance.get('environment', {}).get('device', '—') }} ·
+        Python {{ provenance.get('environment', {}).get('python', '—') }}
+      </dd></div>
+      {% for name, value in packages.items() %}
+      <div><dt><code>{{ name }}</code></dt><dd>{{ value }}</dd></div>
+      {% endfor %}
+    </dl>
+    {% if run.rerun_of_id %}
+    <p class="note">This run repeats
+      <a href="{{ prefix }}/runs/{{ run.rerun_of_id }}">an earlier one</a>.</p>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+{% if drawings %}
+<script src="{{ prefix }}/static/vendor/vega.min.js"></script>
+<script src="{{ prefix }}/static/vendor/vega-lite.min.js"></script>
+<script src="{{ prefix }}/static/vendor/vega-embed.min.js"></script>
+<script src="{{ prefix }}/static/figures.js"></script>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,59 @@
+{# The explorer tree. One macro, called on itself, so a branch of any depth renders the same.
+
+   A branch and a leaf are told apart by shape as well as by the twisty: a branch carries a
+   folder glyph, a resource carries the glyph of its own kind. #}
+{% macro branch(node, icons, depth, start) %}
+<li class="tree-item" role="none">
+  <div class="tree-row{% if not node.available %} tree-row-missing{% endif %}{% if node.children or node.container %} tree-row-branch{% endif %}"
+       role="treeitem"
+       id="tree-{{ node.key }}"
+       data-key="{{ node.key }}"
+       data-target="{{ node.target }}"
+       data-href="{{ node.href }}"
+       data-label="{{ node.label }}"
+       data-depth="{{ depth }}"
+       tabindex="-1"
+       style="--depth: {{ depth }}"
+       {% if node.children %}aria-expanded="{{ 'true' if node.open else 'false' }}"{% endif %}
+       {% if node.target == start %}aria-selected="true"{% endif %}>
+    {% if node.children %}
+      <button type="button" class="tree-twisty" aria-hidden="true" tabindex="-1">
+        <span class="twisty-mark">›</span>
+      </button>
+    {% else %}
+      <span class="tree-twisty" aria-hidden="true"></span>
+    {% endif %}
+    <span class="tree-icon{% if node.children or node.container %} tree-icon-branch{% endif %}"
+          aria-hidden="true">{{ icons.get(node.icon, '□') }}</span>
+    {% if node.href and node.available %}
+      <a class="tree-label" href="{{ node.href }}" title="{{ node.label }}">{{ node.label }}</a>
+    {% else %}
+      <span class="tree-label" title="{{ node.label }}">{{ node.label }}</span>
+    {% endif %}
+    {% if node.count is not none %}
+      <span class="tree-count" title="{{ node.count }} {{ node.note or 'items' }}">{{ node.count }}</span>
+    {% elif node.note %}
+      <span class="tree-note">{{ node.note }}</span>
+    {% endif %}
+    {% if node.status %}
+      <span class="dot dot-{{ node.status }}" title="{{ node.status }}"></span>
+      <span class="visually-hidden">{{ node.status }}</span>
+    {% endif %}
+    {% if node.target %}
+      <button type="button" class="tree-pin" data-pin="{{ node.target }}" tabindex="-1"
+              aria-pressed="false" title="Keep this at the top of the explorer"
+              aria-label="Pin {{ node.label }}"><span aria-hidden="true">☆</span></button>
+    {% endif %}
+  </div>
+  {% if node.children %}
+  <ul class="tree-children" role="group" {% if not node.open %}hidden{% endif %}>
+    {% for child in node.children %}{{ branch(child, icons, depth + 1, start) }}{% endfor %}
+  </ul>
+  {% elif node.container and node.count == 0 %}
+  <ul class="tree-children" role="group">
+    <li role="none"><div class="tree-row tree-row-empty" role="treeitem" tabindex="-1"
+        style="--depth: {{ depth + 1 }}">nothing registered yet</div></li>
+  </ul>
+  {% endif %}
+</li>
+{% endmacro %}

@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13"]
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: nexus
+          POSTGRES_PASSWORD: nexus_dev_password
+          POSTGRES_DB: nexus
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U nexus -d nexus"
+          --health-interval 5s --health-timeout 3s --health-retries 12
+    env:
+      UV_PYTHON: ${{ matrix.python }}
+      DATABASE_URL: postgresql+psycopg://nexus:nexus_dev_password@localhost:5432/nexus
+      # Fail, rather than skip, when the database tests cannot run.
+      NEXUS_REQUIRE_DATABASE: "1"
+      NEXUS_REQUIRE_SEARCH_TOOLS: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: sudo apt-get update && sudo apt-get install -y ncbi-blast+ hmmer
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy
+      - run: uv run bandit -q -c pyproject.toml -r apps nexus
+      - run: uv run alembic upgrade head
+      - run: uv run alembic check
+      - run: uv run pytest --cov
+      - run: uv run pip-audit --skip-editable

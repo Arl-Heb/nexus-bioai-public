@@ -1,0 +1,81 @@
+{% extends layout %}
+{% import "components.html" as ui %}
+{% block title %}Compare runs{% endblock %}
+{% block content %}
+{{ ui.page_header('Compare runs', 'Two or more finished runs of the same engine, side by side: where
+their configurations differ and what their models scored.', (prefix + '/runs', 'all runs')) }}
+
+{% if comparison %}
+<div class="tiles">
+  <div class="tile"><span class="tile-label">Runs compared</span><span class="tile-value">{{ runs|length }}</span></div>
+  <div class="tile"><span class="tile-label">Same data version</span><span class="tile-value small">{{ 'yes' if comparison.same_dataset_version else 'no' }}</span><span class="tile-detail">{{ 'differences are configuration only' if comparison.same_dataset_version else 'the data differs too, so the scores are not isolated' }}</span></div>
+  <div class="tile"><span class="tile-label">Settings that differ</span><span class="tile-value">{{ comparison.config_differences|length }}</span></div>
+</div>
+
+{% for chart in figures %}{{ ui.figure(chart) }}{% endfor %}
+
+<section class="panel">
+  <h3>Where the configurations differ</h3>
+  {% if comparison.config_differences %}
+  <div class="table-scroll">
+    <table>
+      <thead>
+        <tr><th>Setting</th>{% for run in runs %}<th>{{ run.id|string|truncate(8, true, '') }}</th>{% endfor %}</tr>
+      </thead>
+      <tbody>
+        {% for setting, values in comparison.config_differences.items() %}
+        <tr>
+          <td><code>{{ setting }}</code></td>
+          {% for run in runs %}<td>{{ values.get(run.id|string, '—') }}</td>{% endfor %}
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}<p class="note">These runs were configured identically.</p>{% endif %}
+</section>
+
+<section class="panel">
+  <h3>The runs</h3>
+  <div class="table-scroll">
+    <table>
+      <thead><tr><th>Run</th><th>Engine</th><th>Dataset</th><th>Models and metrics</th></tr></thead>
+      <tbody>
+        {% for run in runs %}
+        <tr>
+          <td><a href="{{ prefix }}/runs/{{ run.id }}">{{ run.id|string|truncate(8, true, '') }}</a></td>
+          <td>{{ run.kind }}</td>
+          <td>{{ run.dataset_version.dataset.slug }} v{{ run.dataset_version.version }}</td>
+          <td>
+            {% for model in run.models %}
+              <span class="metric">{{ model.name }}{% if model.metrics.get('auroc') is number %}
+                AUROC {{ '%.3f'|format(model.metrics['auroc']) }}{% endif %}</span>
+            {% endfor %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% else %}
+<form method="get" action="{{ prefix }}/compare" class="panel">
+  <h3>Pick at least two finished runs of the same engine</h3>
+  <ul class="choices">
+    {% for run in available %}
+    <li>
+      <label>
+        <input type="checkbox" name="run_id" value="{{ run.id }}"
+               {% if run.id|string in chosen %}checked{% endif %}>
+        <span>{{ run.kind }} · {{ run.dataset_version.dataset.slug }}
+          v{{ run.dataset_version.version }} · {{ run.created_at|since }}</span>
+      </label>
+    </li>
+    {% else %}
+    <li class="note">No finished run to compare yet.</li>
+    {% endfor %}
+  </ul>
+  <button type="submit" class="primary">Compare</button>
+</form>
+{% endif %}
+{% endblock %}

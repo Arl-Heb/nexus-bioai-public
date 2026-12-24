@@ -1,0 +1,45 @@
+{% extends layout %}
+{% import "components.html" as ui %}
+{% block title %}System{% endblock %}
+{% block content %}
+{{ ui.page_header('System', 'The machine this installation runs on, and the limits it is running
+under.', none) }}
+<div class="tiles">
+  <div class="tile"><span class="tile-label">Device</span><span class="tile-value small">{{ compute.device }}</span><span class="tile-detail">{{ compute.processor or compute.platform }}</span></div>
+  <div class="tile"><span class="tile-label">Cores</span><span class="tile-value">{{ compute.cpu_count }}</span><span class="tile-detail">{{ '%.1f'|format(compute.memory_total_bytes / 1073741824) }} GiB of memory</span></div>
+  <div class="tile"><span class="tile-label">GPUs found</span><span class="tile-value">{{ compute.gpus|length }}</span><span class="tile-detail">{% if compute.torch_version %}PyTorch {{ compute.torch_version }}{% else %}PyTorch not installed{% endif %}</span></div>
+  <div class="tile"><span class="tile-label">Rate limit</span><span class="tile-value">{{ rate_limit or 'off' }}</span><span class="tile-detail">requests a minute per key, burst {{ burst }}</span></div>
+</div>
+
+{{ ui.figure(storage_meter) }}
+
+<div class="columns">
+  <section class="panel">
+    <h3>Hardware</h3>
+    <dl class="rows">
+      <div><dt>Platform</dt><dd>{{ compute.platform }}</dd></div>
+      <div><dt>Processor</dt><dd>{{ compute.processor or 'not reported' }}</dd></div>
+      <div><dt>Memory available</dt><dd>{{ '%.1f'|format(compute.memory_available_bytes / 1073741824) }} GiB</dd></div>
+      <div><dt>CUDA through PyTorch</dt><dd>{{ 'yes' if compute.torch_cuda_available else 'no' }}</dd></div>
+      {% for gpu in compute.gpus %}
+      <div><dt>{{ gpu.name }}</dt><dd>driver {{ gpu.driver_version }}, {{ gpu.memory_free_mib }} of {{ gpu.memory_total_mib }} MiB free</dd></div>
+      {% endfor %}
+    </dl>
+    {% if compute.notes %}<ul class="notes">{% for note in compute.notes %}<li>{{ note }}</li>{% endfor %}</ul>{% endif %}
+  </section>
+  <section class="panel">
+    <h3>This installation</h3>
+    <dl class="rows">
+      <div><dt>Environment</dt><dd>{{ environment }}</dd></div>
+      <div><dt>Version</dt><dd>{{ version }}</dd></div>
+      <div><dt>Storage used</dt><dd>{{ storage_used }} of {{ storage_quota }}</dd></div>
+      <div><dt>Reads audited</dt><dd>{{ 'yes' if audit_reads else 'no, only changes' }}</dd></div>
+      {% if viewer.is_admin %}
+      <div><dt>API keys</dt><dd>{{ usable_keys }} usable of {{ total_keys }}</dd></div>
+      {% endif %}
+    </dl>
+    <p class="note">The rate limit is counted inside each API process, so several worker
+      processes allow that many times the rate between them.</p>
+  </section>
+</div>
+{% endblock %}

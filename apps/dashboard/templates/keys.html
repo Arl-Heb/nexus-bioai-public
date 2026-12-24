@@ -1,0 +1,39 @@
+{% extends layout %}
+{% import "components.html" as ui %}
+{% block title %}API keys{% endblock %}
+{% block content %}
+{{ ui.page_header('API keys', 'Who may reach this installation. Tokens are stored as hashes and
+are never shown again, so this page lists keys, not secrets.', none) }}
+<p class="note">Creating and revoking happens on the command line
+  (<code>uv run nexus key create|revoke</code>) or through <code>POST /api/v1/api-keys</code>.
+  The dashboard is read-only.</p>
+<div class="table-scroll">
+  <table class="rows-table">
+    <thead><tr><th>Name</th><th>Role</th><th>State</th><th>Projects</th><th>Created</th><th>Last used</th></tr></thead>
+    <tbody>
+      {% for key in keys %}
+      {% set expired = key.expires_at and key.expires_at <= now %}
+      <tr>
+        <td>{{ key.name }}</td>
+        <td>{{ key.role }}</td>
+        <td>
+          {% if key.revoked_at %}{{ ui.status_badge('failed') }} <span class="meta">revoked {{ key.revoked_at|since }}</span>
+          {% elif expired %}<span class="badge badge-warning"><span aria-hidden="true">!</span> expired</span>
+          {% else %}{{ ui.status_badge('ok') }} <span class="meta">active</span>{% endif %}
+        </td>
+        <td>
+          {% if key.role == 'admin' %}<span class="meta">every project</span>
+          {% else %}
+            {% for project_id in grants.get(key.id, []) %}
+              {{ project_names.get(project_id, project_id) }}{% if not loop.last %}, {% endif %}
+            {% else %}<span class="meta">none granted</span>{% endfor %}
+          {% endif %}
+        </td>
+        <td>{{ key.created_at|since }}</td>
+        <td>{{ key.last_used_at|since }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

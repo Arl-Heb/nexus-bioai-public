@@ -1,0 +1,332 @@
+"""Fake microscopy images: blurred, noisy discs with known positions and sizes."""
+
+import json
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+
+import imageio.v3 as iio
+import numpy as np
+import pandas as pd
+import tifffile
+from numpy.typing import NDArray
+from pydantic import BaseModel, ConfigDict, Field
+from scipy import ndimage
+
+from nexus.datasets.images import PIXEL_SIZE_COLUMN
+from nexus.datasets.manifest import (
+    Access,
+    Biology,
+    DatasetManifest,
+    FileRole,
+    Imaging,
+    ManifestFile,
+    MetadataColumns,
+    Modality,
+    Projection,
+    Source,
+    StackAxis,
+    Study,
+)
+
+METADATA_NAME = "sample_metadata.csv"
+ID_COLUMN = "image"
+GROUP_COLUMN = "condition"
+_DEPTH = np.iinfo(np.uint16).max
+
+
+class SyntheticImageConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    dataset_id: str = "synthetic-images"
+    seed: int = Field(default=1, ge=0)
+    images: int = Field(default=8, ge=2, le=200)
+    size: int = Field(default=256, ge=64, le=2048, description="Images are square")
+    objects: int = Field(default=25, ge=1, le=500, description="Discs in a control image")
+    extra_objects: int = Field(
+        default=10, ge=0, le=500, description="Added in the affected group, the planted effect"
+    )
+    radius: float = Field(default=7.0, gt=1, le=50)
+    radius_spread: float = Field(default=1.0, ge=0, le=20)
+    brightness: float = Field(default=0.45, gt=0, le=1, description="Disc intensity above noise")
+    background: float = Field(default=0.12, ge=0, le=0.9)
+    blur: float = Field(default=1.5, ge=0, le=10, description="Point spread, in pixels")
+    noise: float = Field(default=0.01, ge=0, le=0.5, description="Read noise, as a fraction")
+    stain: float | None = Field(
+        default=None,
+        gt=0,
+        le=1,
+        description=(
+            "Brightness of a second channel inside the discs, as a stain recorded in its own "
+            "channel is. None writes a single-channel image."
+        ),
+    )
+    stain_contrast: float = Field(
+        default=0.0,
+        ge=0,
+        le=5,
+        description="How much brighter the stain is in the affected group, as a fraction",
+    )
+    pixel_size_um: float | None = Field(
+        default=None,
+        gt=0,
+        le=10_000,
+        description=(
+            "Width of one pixel in micrometres, written into the metadata. None leaves the set "
+            "without a scale, as an instrument that records none would."
+        ),
+    )
+    frames: int = Field(
+        default=0,
+        ge=0,
+        le=50,
+        description=(
+            "Write each image as a time series of this many frames, with every disc moving at "
+            "its own constant speed plus a little wander. 0 writes one frame per image, as a "
+            "fixed field of view."
+        ),
+    )
+    step: float = Field(
+        default=4.0,
+        ge=0,
+        le=50,
+        description="Mean distance a disc moves between frames, in pixels",
+    )
+    wander: float = Field(
+        default=1.0,
+        ge=0,
+        le=20,
+        description="Random part of a step, in pixels: 0 makes every path a straight line",
+    )
+
+
+@dataclass(frozen=True)
+class SyntheticImages:
+    manifest: DatasetManifest
+    planes: dict[str, NDArray[np.float64]]
+    metadata: pd.DataFrame
+    masks: dict[str, NDArray[np.bool_]] = field(default_factory=dict)
+    # Per image: the discs that were drawn, as centre and radius.
+    objects: dict[str, list[tuple[float, float, float]]] = field(default_factory=dict)
+    # Per image, per disc: where its centre sat in each frame. Empty unless frames were drawn.
+    tracks: dict[str, list[list[tuple[float, float]]]] = field(default_factory=dict)
+
+    def write(self, directory: Path) -> None:
+        """One channel goes out as 16-bit PNG, several as TIFF, since PNG can't do 16-bit colour
+        here.
+        """
+        directory.mkdir(parents=True, exist_ok=True)
+        for name, plane in self.planes.items():
+            pixels = np.round(plane * _DEPTH).astype(np.uint16)
+            colour = plane.ndim >= 3 and plane.shape[-1] in (3, 4)
+            if colour:
+                tifffile.imwrite(directory / name, pixels, photometric="rgb")
+            elif plane.ndim == 3:
+                # A stack of greyscale frames: one page each, which is how a time series of a
+                # single channel is recorded.
+                tifffile.imwrite(directory / name, pixels, photometric="minisblack")
+            else:
+                iio.imwrite(directory / name, pixels)
+        self.metadata.to_csv(directory / METADATA_NAME, index=False, lineterminator="\n")
+        (directory / "manifest.json").write_text(
+            self.manifest.model_dump_json(indent=2) + "\n", encoding="utf-8"
+        )
+        (directory / "known_truth.json").write_text(
+            json.dumps(
+                {name: [list(item) for item in items] for name, items in self.objects.items()},
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+
+def _stain_channel(
+    config: SyntheticImageConfig,
+    mask: NDArray[np.bool_],
+    level: float,
+    generator: np.random.Generator,
+) -> NDArray[np.float64]:
+    """A second channel that holds the stain and nothing else, blurred and noised alike."""
+    plane = level * mask
+    if config.blur:
+        plane = np.asarray(ndimage.gaussian_filter(plane, config.blur), dtype=float)
+    plane = plane + generator.normal(0.0, config.noise, plane.shape)
+    return np.clip(plane, 0.0, 1.0)
+
+
+def _place(
+    config: SyntheticImageConfig, count: int, generator: np.random.Generator
+) -> list[tuple[float, float, float]]:
+    """Far enough apart that each disc is one object."""
+    size = config.size
+    drawn: list[tuple[float, float, float]] = []
+    margin = config.radius + 3 * config.radius_spread + 2
+    attempts = 0
+    while len(drawn) < count and attempts < count * 200:
+        attempts += 1
+        row, column = generator.uniform(margin, size - margin, size=2)
+        radius = float(
+            np.clip(generator.normal(config.radius, config.radius_spread), 2.0, config.radius * 3)
+        )
+        # Keep a gap of two pixels, so that blurring cannot merge two discs into one object.
+        if any(
+            np.hypot(row - other_row, column - other_column) < radius + other_radius + 4
+            for other_row, other_column, other_radius in drawn
+        ):
+            continue
+        drawn.append((row, column, radius))
+    if len(drawn) < count:
+        raise ValueError(
+            f"Only {len(drawn)} of {count} discs fit in a {size} by {size} image; use a larger "
+            "image, fewer objects or a smaller radius"
+        )
+    return drawn
+
+
+def _render(
+    config: SyntheticImageConfig,
+    discs: list[tuple[float, float, float]],
+    generator: np.random.Generator,
+    stain: float = 0.0,
+) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
+    """Draw the discs, blur them and add noise, as an instrument would."""
+    size = config.size
+    rows, columns = np.mgrid[0:size, 0:size].astype(float)
+    mask = np.zeros((size, size), dtype=bool)
+    for row, column, radius in discs:
+        mask |= (rows - row) ** 2 + (columns - column) ** 2 <= radius**2
+
+    # A shaded background, as uneven illumination produces.
+    gradient = config.background * (0.6 + 0.8 * rows / size)
+    plane = gradient + config.brightness * mask
+    if config.blur:
+        plane = np.asarray(ndimage.gaussian_filter(plane, config.blur), dtype=float)
+    # Shot noise scales with intensity; read noise does not.
+    plane = plane + generator.normal(0.0, config.noise, plane.shape)
+    plane = (
+        plane + generator.normal(0.0, 1.0, plane.shape) * np.sqrt(np.clip(plane, 0, None)) * 0.01
+    )
+    plane = np.clip(plane, 0.0, 1.0)
+    if stain:
+        # Channel 0 holds the shapes, channel 1 the stain, channel 2 nothing, which is how a
+        # two-colour acquisition arrives once it is saved as RGB.
+        plane = np.stack(
+            [plane, _stain_channel(config, mask, stain, generator), np.zeros_like(plane)], axis=-1
+        )
+    return plane, mask
+
+
+def _draw(
+    config: SyntheticImageConfig, count: int, generator: np.random.Generator, stain: float = 0.0
+) -> tuple[NDArray[np.float64], NDArray[np.bool_], list[tuple[float, float, float]]]:
+    """One frame: place the discs, then draw them."""
+    discs = _place(config, count, generator)
+    plane, mask = _render(config, discs, generator, stain)
+    return plane, mask, discs
+
+
+def _series(
+    config: SyntheticImageConfig, count: int, generator: np.random.Generator, stain: float = 0.0
+) -> tuple[
+    NDArray[np.float64],
+    NDArray[np.bool_],
+    list[tuple[float, float, float]],
+    list[list[tuple[float, float]]],
+]:
+    """A time series: the same discs drawn frame by frame, each moving at its own speed."""
+    discs = _place(config, count, generator)
+    angles = generator.uniform(0.0, 2.0 * np.pi, len(discs))
+    speeds = np.abs(generator.normal(config.step, config.step / 3.0, len(discs)))
+    positions = [(row, column) for row, column, _ in discs]
+    tracks: list[list[tuple[float, float]]] = [[place] for place in positions]
+    frames, masks = [], []
+    for index in range(config.frames):
+        if index:
+            moved = []
+            for (row, column), angle, speed in zip(positions, angles, speeds, strict=True):
+                step = (
+                    speed * np.sin(angle) + generator.normal(0.0, config.wander),
+                    speed * np.cos(angle) + generator.normal(0.0, config.wander),
+                )
+                moved.append((row + step[0], column + step[1]))
+            positions = moved
+            for track, place in zip(tracks, positions, strict=True):
+                track.append(place)
+        inside = [
+            (row, column, radius)
+            for (row, column), (_, _, radius) in zip(positions, discs, strict=True)
+            if 0 <= row < config.size and 0 <= column < config.size
+        ]
+        plane, mask = _render(config, inside, generator, stain)
+        frames.append(plane)
+        masks.append(mask)
+    return np.stack(frames), np.stack(masks), discs, tracks
+
+
+def generate_images(config: SyntheticImageConfig) -> SyntheticImages:
+    """One configuration always gives the same images, in both groups."""
+    generator = np.random.default_rng(config.seed)
+    planes, masks, objects, rows = {}, {}, {}, []
+    tracks: dict[str, list[list[tuple[float, float]]]] = {}
+    for index in range(config.images):
+        affected = index % 2 == 1
+        expected = config.objects + (config.extra_objects if affected else 0)
+        # Poisson, because a field of view holds a random number of objects, not a fixed one.
+        count = max(1, int(generator.poisson(expected)))
+        stacked = config.frames > 0
+        name = (
+            f"image_{index:03d}.tif"
+            if config.stain is not None or stacked
+            else f"image_{index:03d}.png"
+        )
+        stain = (
+            config.stain * (1.0 + config.stain_contrast if affected else 1.0)
+            if config.stain is not None
+            else 0.0
+        )
+        if stacked:
+            plane, mask, drawn, path = _series(config, count, generator, min(stain, 1.0))
+            tracks[name] = path
+        else:
+            plane, mask, drawn = _draw(config, count, generator, min(stain, 1.0))
+        planes[name], masks[name], objects[name] = plane, mask, drawn
+        rows.append(
+            {
+                ID_COLUMN: name,
+                GROUP_COLUMN: "case" if affected else "control",
+                "subject_id": f"SUBJ{index:03d}",
+                "planted_objects": count,
+                **(
+                    {PIXEL_SIZE_COLUMN: config.pixel_size_um}
+                    if config.pixel_size_um is not None
+                    else {}
+                ),
+            }
+        )
+    manifest = DatasetManifest(
+        dataset_id=config.dataset_id,
+        name="Synthetic image set",
+        description=(
+            "Computer-generated images of bright discs on a shaded background. They are not "
+            "pictures of tissue, cells or a patient, and no instrument recorded them. Generator "
+            f"settings: {config.model_dump_json()}"
+        ),
+        source=Source(repository="synthetic", retrieved_at=datetime.now(UTC).date()),
+        access=Access(classification="synthetic", license_or_terms="Generated by NEXUS BioAI"),
+        biology=Biology(organism="synthetic", modality=Modality.IMAGING),
+        imaging=Imaging(
+            projection=Projection.PLANE,
+            plane_index=0,
+            planes_are=StackAxis.TIME,
+        )
+        if config.frames
+        else Imaging(),
+        study=Study(design="Simulated image set with planted objects", sample_count=len(planes)),
+        metadata_columns=MetadataColumns(sample_id=ID_COLUMN, subject_id="subject_id"),
+        files=[
+            *(ManifestFile(name=name, role=FileRole.IMAGE) for name in planes),
+            ManifestFile(name=METADATA_NAME, role=FileRole.SAMPLE_METADATA),
+        ],
+    )
+    return SyntheticImages(manifest, planes, pd.DataFrame(rows), masks, objects, tracks)

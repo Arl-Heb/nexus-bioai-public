@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>{% block title %}{{ app_name }}{% endblock %} · {{ app_name }}</title>
+<link rel="stylesheet" href="{{ prefix }}/static/dashboard.css">
+<script>
+  // The only script on the page: apply the chosen theme before the first paint, so the page
+  // does not flash the other one. The dark theme is the default this interface was designed
+  // in; a light one is there for printing and for bright rooms, and the choice is remembered.
+  // Everything else on the page is rendered on the server.
+  (function () {
+    try {
+      var stored = localStorage.getItem('nexus-theme');
+      if (stored === 'light' || stored === 'dark') {
+        document.documentElement.dataset.theme = stored;
+      }
+    } catch (e) { /* a browser that refuses storage keeps the dark default */ }
+  })();
+</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="masthead">
+  <div class="masthead-row">
+    <a class="brand" href="{{ prefix }}">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <span>
+        <strong>{{ app_name }}</strong>
+        <span class="brand-sub">research dashboard</span>
+      </span>
+    </a>
+    <div class="masthead-tools">
+      {% if environment != 'production' %}<span class="chip">{{ environment }}</span>{% endif %}
+      {% if viewer %}
+        <span class="chip" title="The key this browser is signed in with">
+          {{ viewer.key.name }} · {{ viewer.key.role }}
+        </span>
+      {% endif %}
+      <button type="button" class="ghost" id="theme-toggle" aria-pressed="false">
+        <span aria-hidden="true">◐</span> Theme
+      </button>
+      {% if viewer %}
+      <form method="post" action="{{ prefix }}/signout" class="inline">
+        <button type="submit" class="ghost">Sign out</button>
+      </form>
+      {% endif %}
+    </div>
+  </div>
+  {% if navigation %}
+  <nav class="tabs" aria-label="Sections">
+    {% for name, href in navigation %}
+      <a href="{{ href }}"
+         {% if current == href or (href != prefix and current.startswith(href)) %}aria-current="page"{% endif %}>{{ name }}</a>
+    {% endfor %}
+  </nav>
+  {% endif %}
+</header>
+
+<p class="banner" role="note">
+  <strong>Research use only.</strong> Exploratory output that is not clinically validated.
+  Nothing here is a diagnosis, a treatment recommendation or a risk score for a person.
+</p>
+
+<main id="main">
+  {% block content %}{% endblock %}
+</main>
+
+<footer>
+  <p>
+    {{ app_name }} {{ version }} · read-only view of the platform's own API, with the same keys,
+    roles and per-project grants.
+  </p>
+</footer>
+<script>
+  document.getElementById('theme-toggle').addEventListener('click', function () {
+    var root = document.documentElement;
+    var dark = root.dataset.theme !== 'dark';
+    root.dataset.theme = dark ? 'dark' : 'light';
+    this.setAttribute('aria-pressed', String(dark));
+    try { localStorage.setItem('nexus-theme', dark ? 'dark' : 'light'); } catch (e) {}
+  });
+</script>
+{% block scripts %}{% endblock %}
+</body>
+</html>

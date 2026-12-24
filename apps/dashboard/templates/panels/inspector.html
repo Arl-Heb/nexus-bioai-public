@@ -1,0 +1,58 @@
+{# The properties of the selected resource. Rendered on the server, fetched by the shell.
+
+   Each group is a details element, so a long configuration can be folded away without
+   JavaScript, and an identifier carries a button that copies it. #}
+{% if inspection %}
+<div class="inspect-head">
+  <div class="inspect-head-top">
+    <span class="chip">{{ inspection.kind }}</span>
+    <button type="button" class="icon-button inspect-hide" data-panel-toggle="inspector"
+            title="Hide the inspector" aria-label="Hide the inspector">
+      <span aria-hidden="true">›</span>
+    </button>
+  </div>
+  <h2 title="{{ inspection.title }}">{{ inspection.title }}</h2>
+  <p class="meta">{{ inspection.subtitle }}</p>
+</div>
+{% for group in inspection.groups %}
+<details class="inspect-group" {% if group.open %}open{% endif %}>
+  <summary><span>{{ group.title }}</span><span class="inspect-group-count"
+    aria-hidden="true">{{ group.rows|length }}</span></summary>
+  <dl class="inspect-rows">
+    {% for row in group.rows %}
+    <div>
+      <dt{% if row.help %} title="{{ row.help }}" class="has-help"{% endif %}>{{ row.label }}</dt>
+      <dd>
+        {% if row.kind == 'code' %}
+          <code>{{ row.value }}</code>
+          <button type="button" class="copy-button" data-copy="{{ row.value }}"
+                  title="Copy {{ row.label|lower }}" aria-label="Copy {{ row.label|lower }}">
+            <span aria-hidden="true">⧉</span>
+          </button>
+        {% elif row.kind == 'status' %}
+          <span class="dot dot-{{ row.value }}" aria-hidden="true"></span> {{ row.value }}
+        {% else %}{{ row.value }}{% endif %}
+        {% if row.help %}<span class="visually-hidden">{{ row.help }}</span>{% endif %}
+      </dd>
+    </div>
+    {% endfor %}
+  </dl>
+  {% if group.note %}<p class="note">{{ group.note }}</p>{% endif %}
+</details>
+{% endfor %}
+{% if inspection.actions %}
+<details class="inspect-group" open>
+  <summary><span>Open</span></summary>
+  <ul class="inspect-actions">
+    {% for href, label in inspection.actions %}
+    <li><a href="{{ href }}">{{ label }}</a></li>
+    {% endfor %}
+  </ul>
+</details>
+{% endif %}
+{% else %}
+<div class="inspect-empty">
+  <p class="note">Select a dataset, a run, a model or an engine in the explorer to see its
+  properties here.</p>
+</div>
+{% endif %}

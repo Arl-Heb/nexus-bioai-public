@@ -1,0 +1,84 @@
+{% extends layout %}
+{% import "components.html" as ui %}
+{% block title %}Runs{% endblock %}
+{% block content %}
+{{ ui.page_header('Experiment history', 'Every analysis this key reaches, with the data version and
+configuration it ran on. Pick two of the same kind to compare them.', none) }}
+
+<form class="filters" method="get" action="{{ prefix }}/runs">
+  <div>
+    <label for="status">Status</label>
+    <select id="status" name="status">
+      <option value="">any</option>
+      {% for item in statuses %}<option value="{{ item }}" {% if item == status %}selected{% endif %}>{{ item }}</option>{% endfor %}
+    </select>
+  </div>
+  <div>
+    <label for="kind">Engine</label>
+    <select id="kind" name="kind">
+      <option value="">any</option>
+      {% for item in kinds %}<option value="{{ item }}" {% if item == kind %}selected{% endif %}>{{ item }}</option>{% endfor %}
+    </select>
+  </div>
+  <div>
+    <label for="project_id">Project</label>
+    <select id="project_id" name="project_id">
+      <option value="">any</option>
+      {% for project in projects %}
+      <option value="{{ project.id }}" {% if project.id|string == project_id %}selected{% endif %}>{{ project.name }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="filter-actions">
+    <button type="submit" class="primary">Filter</button>
+    <a class="ghost" href="{{ prefix }}/runs">Clear</a>
+  </div>
+</form>
+
+<form method="get" action="{{ prefix }}/compare">
+  <p class="count">
+    {{ '{:,}'.format(total) }} run{{ '' if total == 1 else 's' }} match.
+    <button type="submit" class="ghost">Compare the ticked runs</button>
+  </p>
+  <div class="table-scroll">
+    <table class="rows-table">
+      <thead>
+        <tr>
+          <th><span class="visually-hidden">Compare</span></th>
+          <th>Engine</th><th>Status</th><th>Dataset</th><th>Models</th>
+          <th>Submitted</th><th>Took</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for run in runs %}
+        <tr>
+          <td>
+            {% if run.status == 'succeeded' %}
+            <input type="checkbox" name="run_id" value="{{ run.id }}"
+                   aria-label="Compare the {{ run.kind }} run from {{ run.created_at }}">
+            {% endif %}
+          </td>
+          <td><a href="{{ prefix }}/runs/{{ run.id }}">{{ run.kind }}</a>
+            {% if run.rerun_of_id %}<span class="meta">rerun</span>{% endif %}</td>
+          <td>{{ ui.status_badge(run.status) }}{% if run.stage and run.status == 'running' %}
+              <span class="meta">{{ run.stage }}</span>{% endif %}</td>
+          <td><a href="{{ prefix }}/datasets/{{ run.dataset_version.dataset.slug }}">{{ run.dataset_version.dataset.slug }}</a>
+            <span class="meta">v{{ run.dataset_version.version }}</span></td>
+          <td>
+            {% for model in models.get(run.id, []) %}
+              <a href="{{ prefix }}/models/{{ model.id }}/card">{{ model.name }}</a>{% if not loop.last %}, {% endif %}
+            {% else %}<span class="meta">—</span>{% endfor %}
+          </td>
+          <td>{{ run.created_at|since }}</td>
+          <td>{{ run|duration }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="7" class="note">No run matches these filters.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</form>
+
+{{ ui.pager(page, pages, prefix + '/runs', '&status=' + status + '&kind=' + kind + '&project_id=' + project_id) }}
+{% endblock %}

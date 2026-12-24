@@ -1,0 +1,22 @@
+{% extends layout %}
+{% import "components.html" as ui %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+{{ ui.page_header(title, subtitle, back) }}
+<div class="toolbar">
+  <a class="ghost" href="{{ download }}">Download as Markdown</a>
+</div>
+<div class="document-layout">
+  {% if contents %}
+  <nav class="contents" aria-label="Contents">
+    <h2>Contents</h2>
+    <ul>
+      {% for level, heading in contents %}
+      {% if level > 1 %}<li class="level-{{ level }}">{{ heading }}</li>{% endif %}
+      {% endfor %}
+    </ul>
+  </nav>
+  {% endif %}
+  <article class="document">{{ body|safe }}</article>
+</div>
+{% endblock %}

@@ -1,0 +1,129 @@
+{# The activity panel: the state of the work, as the database records it. Nothing is simulated:
+   an empty tab means nothing of that kind has happened in this installation. #}
+{# A state carries a shape and the word, so it never depends on its colour alone. #}
+{% macro state(value) %}
+{% set shapes = {'succeeded': '✓', 'failed': '✕', 'running': '▶', 'queued': '…',
+                 'rejected': '✕', 'ok': '✓', 'error': '✕'} %}
+<span class="state" data-sort="{{ value }}"><span class="dot dot-{{ value }}"
+  aria-hidden="true"></span><span class="state-mark"
+  aria-hidden="true">{{ shapes.get(value, '•') }}</span>{{ value }}</span>
+{% endmacro %}
+<div class="bench-tabs" role="tablist" aria-label="Activity">
+  {% for key, label, count in (
+      ('results', 'Results', bench.counts.results),
+      ('jobs', 'Jobs', bench.counts.jobs),
+      ('logs', 'Logs', bench.counts.ingestion),
+      ('metrics', 'Metrics', none),
+      ('validation', 'Validation', bench.counts.validation)) %}
+  <button type="button" role="tab" class="bench-tab" data-bench-tab="{{ key }}"
+          id="bench-tab-{{ key }}" aria-controls="bench-pane-{{ key }}"
+          aria-selected="{{ 'true' if loop.first else 'false' }}"
+          tabindex="{{ '0' if loop.first else '-1' }}">
+    {{ label }}{% if count is not none %} <span class="tab-count">{{ count }}</span>{% endif %}
+  </button>
+  {% endfor %}
+</div>
+
+<div class="bench-panes">
+  <div class="bench-pane" id="bench-pane-results" role="tabpanel"
+       aria-labelledby="bench-tab-results" tabindex="0">
+    {% if bench.results %}
+    <table class="dense">
+      <thead><tr><th>Engine</th><th>Status</th><th class="wide">Dataset</th><th>Finished</th><th>Took</th><th></th></tr></thead>
+      <tbody>
+        {% for run in bench.results %}
+        <tr>
+          <td>{{ run.kind.replace('_', ' ') }}</td>
+          <td>{{ state(run.status) }}</td>
+          <td>{{ run.dataset_version.dataset.name }}</td>
+          <td>{{ run.finished_at|since }}</td>
+          <td>{{ run|duration }}</td>
+          <td><a href="{{ prefix }}/runs/{{ run.id }}">open</a></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}<p class="note">No finished run yet.</p>{% endif %}
+  </div>
+
+  <div class="bench-pane" id="bench-pane-jobs" role="tabpanel" aria-labelledby="bench-tab-jobs"
+       tabindex="0" hidden>
+    {% if bench.jobs %}
+    <table class="dense">
+      <thead><tr><th>Engine</th><th>Status</th><th>Stage</th><th>Submitted</th><th></th></tr></thead>
+      <tbody>
+        {% for run in bench.jobs %}
+        <tr>
+          <td>{{ run.kind.replace('_', ' ') }}</td>
+          <td>{{ state(run.status) }}</td>
+          <td>{{ run.stage or '—' }}</td>
+          <td>{{ run.created_at|since }}</td>
+          <td><a href="{{ prefix }}/runs/{{ run.id }}">open</a></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p class="note">Nothing is queued or running. A worker executes queued analyses
+    (<code>uv run nexus worker</code>).</p>
+    {% endif %}
+  </div>
+
+  <div class="bench-pane" id="bench-pane-logs" role="tabpanel" aria-labelledby="bench-tab-logs"
+       tabindex="0" hidden>
+    {% if bench.ingestion %}
+    <table class="dense">
+      <thead><tr><th class="wide">Dataset</th><th>Status</th><th>When</th><th>Detail</th></tr></thead>
+      <tbody>
+        {% for job in bench.ingestion %}
+        <tr>
+          <td>{{ job.dataset_slug }}</td>
+          <td>{{ state(job.status) }}</td>
+          <td>{{ job.created_at|since }}</td>
+          <td>{{ job.error or (job.issues|length ~ ' issues' if job.issues else '—') }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}<p class="note">No registration has been attempted in this installation.</p>{% endif %}
+    {% if bench.activity %}
+    <h3>Audit record</h3>
+    <table class="dense">
+      <thead><tr><th>Action</th><th>Subject</th><th>Key</th><th>When</th></tr></thead>
+      <tbody>
+        {% for event, key_name in bench.activity %}
+        <tr>
+          <td>{{ event.action }}</td>
+          <td><code>{{ event.entity_type }} {{ event.entity_id|string|truncate(10, true, '…') }}</code></td>
+          <td>{{ key_name or '—' }}</td>
+          <td>{{ event.created_at|since }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+  </div>
+
+  <div class="bench-pane" id="bench-pane-metrics" role="tabpanel"
+       aria-labelledby="bench-tab-metrics" tabindex="0" hidden>
+    <dl class="inspect-rows two">
+      {% for row in bench.metrics %}
+      <div><dt>{{ row.label }}</dt><dd>{{ row.value }}</dd></div>
+      {% endfor %}
+    </dl>
+  </div>
+
+  <div class="bench-pane" id="bench-pane-validation" role="tabpanel"
+       aria-labelledby="bench-tab-validation" tabindex="0" hidden>
+    {% if bench.validation %}
+    <table class="dense">
+      <thead><tr><th>Dataset version</th><th>Severity</th><th>What validation said</th></tr></thead>
+      <tbody>
+        {% for name, severity, message in bench.validation %}
+        <tr><td>{{ name }}</td><td>{{ severity }}</td><td>{{ message }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}<p class="note">Validation reported nothing on the registered versions.</p>{% endif %}
+  </div>
+</div>

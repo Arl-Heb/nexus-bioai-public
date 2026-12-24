@@ -1,0 +1,29 @@
+{% extends layout %}
+{% block title %}Sign in{% endblock %}
+{% block content %}
+<div class="signin">
+  <h1>Sign in with an API key</h1>
+  <p class="lede">
+    The dashboard uses the platform's own keys, so it shows exactly what your key may reach and
+    nothing more. Make one on the machine running NEXUS:
+  </p>
+  <pre><code>uv run nexus key create my-laptop --role admin</code></pre>
+  <p class="note">
+    The token is printed once. A <code>reader</code> key is enough to browse; an
+    <code>admin</code> key also shows the key list.
+  </p>
+  {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+  <form method="post" action="{{ prefix }}/signin" class="stack">
+    <input type="hidden" name="next" value="{{ next }}">
+    <label for="key">API key</label>
+    <input id="key" name="key" type="password" autocomplete="off" spellcheck="false"
+           placeholder="nxs_..." required autofocus>
+    <button type="submit" class="primary">Sign in</button>
+  </form>
+  <p class="note">
+    The key is kept in a cookie that scripts cannot read and that no other website can make your
+    browser send. Every page here is read-only: nothing in the dashboard registers data, starts a
+    run or changes a key.
+  </p>
+</div>
+{% endblock %}

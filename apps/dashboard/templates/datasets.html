@@ -1,0 +1,72 @@
+{% extends layout %}
+{% import "components.html" as ui %}
+{% block title %}Datasets{% endblock %}
+{% block content %}
+{{ ui.page_header('Data observatory', 'Every registered dataset, with its source, licence terms,
+what the registry measured in it and what validation said.', none) }}
+
+<form class="filters" method="get" action="{{ prefix }}/datasets">
+  <div>
+    <label for="search">Search</label>
+    <input id="search" name="search" value="{{ search }}" placeholder="name or identifier">
+  </div>
+  <div>
+    <label for="modality">Modality</label>
+    <select id="modality" name="modality">
+      <option value="">any</option>
+      {% for item in modalities %}
+      <option value="{{ item }}" {% if item == modality %}selected{% endif %}>{{ item }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div>
+    <label for="organism">Organism</label>
+    <input id="organism" name="organism" value="{{ organism }}" placeholder="Homo sapiens">
+  </div>
+  <div class="filter-actions">
+    <button type="submit" class="primary">Filter</button>
+    <a class="ghost" href="{{ prefix }}/datasets">Clear</a>
+  </div>
+</form>
+
+<p class="count">{{ '{:,}'.format(total) }} dataset{{ '' if total == 1 else 's' }} match.</p>
+
+<div class="cards">
+  {% for card in cards %}
+  {% set summary = card.version.summary if card.version else {} %}
+  <article class="card">
+    <header>
+      <h3><a href="{{ prefix }}/datasets/{{ card.dataset.slug }}">{{ card.dataset.name }}</a></h3>
+      <code>{{ card.dataset.slug }}</code>
+    </header>
+    <dl>
+      <div><dt>Modality</dt><dd>{{ card.dataset.modality }}</dd></div>
+      <div><dt>Organism</dt><dd>{{ card.dataset.organism }}</dd></div>
+      <div><dt>Source</dt><dd>{{ card.dataset.source_repository }}</dd></div>
+      <div><dt>Samples</dt><dd>
+        {{ summary.get('sample_count') or summary.get('sequence_count')
+           or summary.get('compound_count') or summary.get('image_count')
+           or summary.get('record_count') or summary.get('structure_count') or '—' }}
+      </dd></div>
+      <div><dt>Versions</dt><dd>{{ card.versions }}</dd></div>
+      <div><dt>Access</dt><dd>
+        {% if card.version %}{{ card.version.manifest.get('access', {}).get('classification', '—') }}{% else %}—{% endif %}
+      </dd></div>
+    </dl>
+    <footer>
+      {% if card.version and card.version.issues %}
+        <span class="badge badge-warning"><span aria-hidden="true">!</span>
+          {{ card.version.issues|length }} validation note{{ '' if card.version.issues|length == 1 else 's' }}</span>
+      {% else %}
+        {{ ui.status_badge('ok') }} <span class="meta">validated, no issues</span>
+      {% endif %}
+      <span class="meta">registered {{ card.dataset.created_at|since }}</span>
+    </footer>
+  </article>
+  {% else %}
+  <p class="note">No dataset matches these filters.</p>
+  {% endfor %}
+</div>
+
+{{ ui.pager(page, pages, prefix + '/datasets', '&search=' + search + '&modality=' + modality + '&organism=' + organism) }}
+{% endblock %}

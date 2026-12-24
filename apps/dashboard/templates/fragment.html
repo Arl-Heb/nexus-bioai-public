@@ -1,0 +1,10 @@
+{# A page's content on its own, for the workstation to place in its workspace.
+
+   One template renders both the whole page at its own address and this fragment inside the
+   shell, so there is a single version of every view. The first element carries what the shell
+   needs to label the tab and mark the selection; it holds no script. #}
+<div class="fragment-meta" hidden
+     data-title="{% block title %}{{ app_name }}{% endblock %}"
+     data-target="{{ fragment_target }}"
+     data-path="{{ current }}"></div>
+{% block content %}{% endblock %}

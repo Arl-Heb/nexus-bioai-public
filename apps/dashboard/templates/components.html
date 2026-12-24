@@ -1,0 +1,136 @@
+{% macro page_header(title, subtitle, back) %}
+<div class="page-head">
+  {% if back %}<a class="back" href="{{ back[0] }}">← Back to {{ back[1] }}</a>{% endif %}
+  <h1>{{ title }}</h1>
+  {% if subtitle %}<p class="lede">{{ subtitle }}</p>{% endif %}
+</div>
+{% endmacro %}
+
+{% macro tile(item) %}
+<div class="tile{% if item.status %} tile-{{ item.status }}{% endif %}">
+  <span class="tile-label">{{ item.label }}</span>
+  <span class="tile-value">{{ item.value }}</span>
+  {% if item.detail %}<span class="tile-detail">{{ item.detail }}</span>{% endif %}
+</div>
+{% endmacro %}
+
+{% macro tiles(items) %}
+<div class="tiles">{% for item in items %}{{ tile(item) }}{% endfor %}</div>
+{% endmacro %}
+
+{% macro figure(chart) %}
+<figure class="figure">
+  <figcaption>
+    <h3>{{ chart.title }}</h3>
+    {% if chart.note %}<p class="note">{{ chart.note }}</p>{% endif %}
+  </figcaption>
+  {% if chart.legend %}
+  <ul class="legend">
+    {% for name, slot, shape in chart.legend %}
+      <li><span class="key key-{{ slot + 1 }} key-{{ shape }}" aria-hidden="true"></span>{{ name }}</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  <div class="plot">{{ chart.svg|safe }}</div>
+  {% if chart.rows %}
+  <details>
+    <summary>Table of the same numbers</summary>
+    <div class="table-scroll">
+      <table>
+        <thead><tr>{% for column in chart.columns %}<th>{{ column }}</th>{% endfor %}</tr></thead>
+        <tbody>
+          {% for row in chart.rows %}
+          <tr>{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </details>
+  {% endif %}
+</figure>
+{% endmacro %}
+
+{% macro data_table(item) %}
+<div class="panel">
+  <h3>{{ item.title }}</h3>
+  {% if item.note %}<p class="note">{{ item.note }}</p>{% endif %}
+  <div class="table-scroll">
+    <table>
+      <thead><tr>{% for column in item.columns %}<th>{{ column }}</th>{% endfor %}</tr></thead>
+      <tbody>
+        {% for row in item.rows %}
+        <tr>{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endmacro %}
+
+{% macro section(item) %}
+<section class="stack">
+  <h2>{{ item.title }}</h2>
+  {% if item.text %}<p class="lede">{{ item.text }}</p>{% endif %}
+  {% if item.tiles %}{{ tiles(item.tiles) }}{% endif %}
+  {% for chart in item.figures %}{{ figure(chart) }}{% endfor %}
+  {% for table in item.tables %}{{ data_table(table) }}{% endfor %}
+  {% if item.items %}
+  <ul class="notes">{% for line in item.items %}<li>{{ line }}</li>{% endfor %}</ul>
+  {% endif %}
+</section>
+{% endmacro %}
+
+{% macro status_badge(status) %}
+{% set shapes = {'succeeded': '✓', 'failed': '✕', 'running': '▶', 'queued': '…',
+                 'rejected': '✕', 'ok': '✓'} %}
+<span class="badge badge-{{ status }}"><span aria-hidden="true">{{ shapes.get(status, '•') }}</span> {{ status }}</span>
+{% endmacro %}
+
+{% macro pager(page, pages, base, extra) %}
+{% if pages > 1 %}
+<nav class="pager" aria-label="Pages">
+  {% if page > 1 %}<a href="{{ base }}?page={{ page - 1 }}{{ extra }}">← Newer</a>{% endif %}
+  <span>Page {{ page }} of {{ pages }}</span>
+  {% if page < pages %}<a href="{{ base }}?page={{ page + 1 }}{{ extra }}">Older →</a>{% endif %}
+</nav>
+{% endif %}
+{% endmacro %}
+
+{% macro drawing(item, prefix, run_id) %}
+<figure class="figure figure-drawn" data-spec="spec-{{ item.key }}"
+        data-download="{{ run_id }}-{{ item.key }}">
+  <figcaption>
+    <h3>{{ item.title }}</h3>
+    {% if item.method %}<p class="note">{{ item.method }}</p>{% endif %}
+    {% if item.note %}<p class="note">{{ item.note }}</p>{% endif %}
+  </figcaption>
+  <div class="figure-canvas"></div>
+  <p class="figure-status note" role="status">
+    This figure is drawn in your browser. Until it appears, the numbers behind it are below.
+  </p>
+  <script type="application/json" id="spec-{{ item.key }}">{{ item.spec|safe }}</script>
+  {% if item.rows %}
+  <details>
+    <summary>Table of the same numbers</summary>
+    <div class="table-scroll">
+      <table>
+        <thead><tr>{% for column in item.columns %}<th>{{ column }}</th>{% endfor %}</tr></thead>
+        <tbody>
+          {% for row in item.rows %}
+          <tr>{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if item.hidden_rows %}
+    <p class="note">The first {{ item.rows|length }} of {{ '{:,}'.format(item.total_rows) }} rows.
+      The file below holds every one.</p>
+    {% endif %}
+  </details>
+  <p class="figure-actions">
+    <a class="ghost" href="{{ prefix }}/runs/{{ run_id }}/figures/{{ item.key }}.csv">
+      Download these numbers (CSV)</a>
+  </p>
+  {% endif %}
+</figure>
+{% endmacro %}

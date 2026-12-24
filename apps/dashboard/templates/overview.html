@@ -1,0 +1,96 @@
+{% extends layout %}
+{% import "components.html" as ui %}
+{% block title %}Overview{% endblock %}
+{% block content %}
+{{ ui.page_header('Research overview', 'Everything this key reaches: projects, registered data, the
+runs that have been executed, and what the machine running them looks like.', none) }}
+
+<section class="stack">
+  <div class="hero">
+    <span class="hero-label">Analysis runs recorded</span>
+    <span class="hero-value">{{ '{:,}'.format(counts.runs) }}</span>
+    <span class="hero-detail">
+      {{ '{:,}'.format(counts.runs_by_status.get('succeeded', 0)) }} succeeded ·
+      {{ '{:,}'.format(counts.reports) }} written reports ·
+      {{ '{:,}'.format(counts.models) }} registered models
+    </span>
+  </div>
+  {{ ui.tiles(status_tiles) }}
+</section>
+
+<section class="stack">
+  <h2>The platform in numbers</h2>
+  <div class="tiles">
+    <div class="tile"><span class="tile-label">Projects</span><span class="tile-value">{{ '{:,}'.format(counts.projects) }}</span><span class="tile-detail">this key reaches</span></div>
+    <div class="tile"><span class="tile-label">Datasets</span><span class="tile-value">{{ '{:,}'.format(counts.datasets) }}</span><span class="tile-detail">{{ '{:,}'.format(counts.dataset_versions) }} immutable versions</span></div>
+    <div class="tile"><span class="tile-label">Models</span><span class="tile-value">{{ '{:,}'.format(counts.models) }}</span><span class="tile-detail">each with a model card</span></div>
+    <div class="tile"><span class="tile-label">Storage</span><span class="tile-value">{{ storage_used }}</span><span class="tile-detail">of {{ storage_quota }}</span></div>
+  </div>
+</section>
+
+<section class="stack">
+  <h2>Activity</h2>
+  {% for chart in figures %}{{ ui.figure(chart) }}{% endfor %}
+</section>
+
+<div class="columns">
+  <section class="panel">
+    <h3>Latest runs</h3>
+    {% if recent_runs %}
+    <ul class="feed">
+      {% for run in recent_runs %}
+      <li>
+        <a href="{{ prefix }}/runs/{{ run.id }}">{{ run.kind }}</a>
+        {{ ui.status_badge(run.status) }}
+        <span class="meta">
+          {{ run.dataset_version.dataset.slug }} v{{ run.dataset_version.version }} ·
+          {{ run.created_at|since }}{% if run.status in ('succeeded', 'failed') %} · {{ run|duration }}{% endif %}
+        </span>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}<p class="note">No runs yet. Submit one with the API or the command line.</p>{% endif %}
+  </section>
+
+  <section class="panel">
+    <h3>Latest registrations</h3>
+    {% if ingestion %}
+    <ul class="feed">
+      {% for job in ingestion %}
+      <li>
+        <a href="{{ prefix }}/datasets/{{ job.dataset_slug }}">{{ job.dataset_slug }}</a>
+        {{ ui.status_badge(job.status) }}
+        <span class="meta">
+          {{ job.created_at|since }}{% if job.issues %} · {{ job.issues|length }} validation note(s){% endif %}
+          {% if job.error %} · {{ job.error }}{% endif %}
+        </span>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}<p class="note">Nothing has been registered yet.</p>{% endif %}
+  </section>
+</div>
+
+{% if activity %}
+<section class="panel">
+  <h3>Audit log</h3>
+  <p class="note">Every change is recorded with the key behind it. Reads are recorded only when
+    <code>AUDIT_READS</code> is on.</p>
+  <div class="table-scroll">
+    <table>
+      <thead><tr><th>When</th><th>Action</th><th>Subject</th><th>Key</th></tr></thead>
+      <tbody>
+        {% for event, key_name in activity %}
+        <tr>
+          <td>{{ event.created_at|since }}</td>
+          <td><code>{{ event.action }}</code></td>
+          <td>{{ event.entity_type }}</td>
+          <td>{{ key_name or 'command line' }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,32 @@
+{% extends layout %}
+{% import "components.html" as ui %}
+{% block title %}Engines{% endblock %}
+{% block content %}
+{{ ui.page_header('Research engines', 'What this installation can run, and every option each engine
+takes with its default. A run is submitted through the API or the command line; the dashboard only
+reads.', none) }}
+{% for engine in engines %}
+<section class="panel">
+  <h3><code>{{ engine.kind }}</code></h3>
+  <p class="meta">modality: {{ engine.modality }}</p>
+  <details>
+    <summary>{{ engine.fields|length }} configuration option(s)</summary>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Option</th><th>Type</th><th>Default</th><th>What it does</th></tr></thead>
+        <tbody>
+          {% for field in engine.fields %}
+          <tr>
+            <td><code>{{ field.name }}</code></td>
+            <td>{{ field.type }}</td>
+            <td>{{ field.default }}</td>
+            <td>{{ field.description }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </details>
+</section>
+{% endfor %}
+{% endblock %}

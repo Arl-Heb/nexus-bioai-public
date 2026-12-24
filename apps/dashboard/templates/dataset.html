@@ -1,0 +1,112 @@
+{% extends layout %}
+{% import "components.html" as ui %}
+{% block title %}{{ dataset.name }}{% endblock %}
+{% block content %}
+{{ ui.page_header(dataset.name, dataset.description, (prefix + '/datasets', 'all datasets')) }}
+
+<div class="tiles">
+  <div class="tile"><span class="tile-label">Identifier</span><span class="tile-value small"><code>{{ dataset.slug }}</code></span></div>
+  <div class="tile"><span class="tile-label">Modality</span><span class="tile-value small">{{ dataset.modality }}</span></div>
+  <div class="tile"><span class="tile-label">Organism</span><span class="tile-value small">{{ dataset.organism }}</span></div>
+  <div class="tile"><span class="tile-label">Versions</span><span class="tile-value">{{ versions|length }}</span><span class="tile-detail">each immutable</span></div>
+</div>
+
+{% if newest %}
+{% set manifest = newest.manifest %}
+<section class="stack">
+  <h2>Provenance</h2>
+  <div class="columns">
+    <div class="panel">
+      <h3>Where it came from</h3>
+      <dl class="rows">
+        <div><dt>Repository</dt><dd>{{ manifest.get('source', {}).get('repository', '—') }}</dd></div>
+        <div><dt>Accession</dt><dd>{{ manifest.get('source', {}).get('accession') or '—' }}</dd></div>
+        <div><dt>Retrieved</dt><dd>{{ manifest.get('source', {}).get('retrieved_at') or '—' }}</dd></div>
+        <div><dt>URL</dt><dd>
+          {% set url = manifest.get('source', {}).get('url') %}
+          {% if url %}<a href="{{ url }}" rel="noreferrer noopener">{{ url }}</a>{% else %}—{% endif %}
+        </dd></div>
+        <div><dt>Study design</dt><dd>{{ manifest.get('study', {}).get('design', '—') }}</dd></div>
+        <div><dt>Tissue</dt><dd>{{ manifest.get('biology', {}).get('tissue') or '—' }}</dd></div>
+      </dl>
+    </div>
+    <div class="panel">
+      <h3>Terms of use</h3>
+      <dl class="rows">
+        <div><dt>Classification</dt><dd>{{ manifest.get('access', {}).get('classification', '—') }}</dd></div>
+        <div><dt>Controlled access</dt><dd>{{ 'yes' if manifest.get('access', {}).get('controlled_access') else 'no' }}</dd></div>
+      </dl>
+      <p class="note">{{ manifest.get('access', {}).get('license_or_terms', '') }}</p>
+    </div>
+  </div>
+  {% if manifest.get('measurement') %}
+  <div class="panel">
+    <h3>How the matrix is read</h3>
+    <dl class="rows">
+      <div><dt>Orientation</dt><dd>{{ manifest['measurement'].get('orientation') }}</dd></div>
+      <div><dt>Value scale</dt><dd>{{ manifest['measurement'].get('value_scale') }}</dd></div>
+      <div><dt>Platform</dt><dd>{{ manifest['measurement'].get('platform') or '—' }}</dd></div>
+    </dl>
+    <p class="note">These are taken from the manifest, never guessed from the file.</p>
+  </div>
+  {% endif %}
+</section>
+
+<section class="stack">
+  <h2>What the registry measured</h2>
+  {% for chart in figures %}{{ ui.figure(chart) }}{% endfor %}
+</section>
+{% endif %}
+
+<section class="stack">
+  <h2>Versions</h2>
+  {% for version in versions %}
+  <div class="panel">
+    <h3>Version {{ version.version }}</h3>
+    <p class="meta">
+      registered {{ version.created_at|since }} · pipeline {{ version.pipeline_version }} ·
+      content <code>{{ version.content_sha256[:16] }}…</code>
+    </p>
+    {% if version.issues %}
+    <ul class="notes">
+      {% for issue in version.issues %}
+      <li><strong>{{ issue.get('severity', 'note') }}</strong>: {{ issue.get('message', issue) }}</li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p>{{ ui.status_badge('ok') }} <span class="meta">validation found nothing to report</span></p>
+    {% endif %}
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>File</th><th>Role</th><th>Size</th><th>SHA-256</th></tr></thead>
+        <tbody>
+          {% for file in version.files %}
+          <tr>
+            <td>{{ file.name }}</td>
+            <td><code>{{ file.role }}</code></td>
+            <td>{{ bytes_of(file.size_bytes) }}</td>
+            <td><code title="{{ file.sha256 }}">{{ file.sha256[:16] }}…</code></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+  {% endfor %}
+</section>
+
+<section class="panel">
+  <h3>Runs on this dataset</h3>
+  {% if runs %}
+  <ul class="feed">
+    {% for run in runs %}
+    <li>
+      <a href="{{ prefix }}/runs/{{ run.id }}">{{ run.kind }}</a>
+      {{ ui.status_badge(run.status) }}
+      <span class="meta">version {{ run.dataset_version.version }} · {{ run.created_at|since }}</span>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}<p class="note">No run has used this dataset yet.</p>{% endif %}
+</section>
+{% endblock %}

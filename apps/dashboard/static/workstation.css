@@ -1,0 +1,782 @@
+/* The workstation shell.
+ *
+ * The chrome and the data colours are defined in dashboard.css, which this file is loaded
+ * after; nothing here invents a colour. What it adds is the frame: five regions, fine
+ * dividers, dense controls, and a layout that becomes slide-out panels on a narrow screen.
+ */
+
+.workstation {
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  font-size: 15px;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* --- The command toolbar ------------------------------------------------------------------ */
+
+.command-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.4rem 0.6rem;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  flex-wrap: nowrap;
+}
+
+/* One line: the brand is a mark and a word, not a stacked logotype that pushes every control
+   down with it. */
+.command-bar .brand { gap: 0.45rem; font-size: 0.95rem; align-items: center; flex: 0 0 auto; }
+.command-bar .brand > span { display: flex; align-items: baseline; gap: 0.35rem; white-space: nowrap; }
+.command-bar .brand strong { white-space: nowrap; }
+.command-bar .brand-sub { font-size: 0.68rem; color: var(--text-muted); letter-spacing: 0.08em; }
+.command-bar .chip {
+  max-width: 11rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.command-search { padding: 0.3rem 0.6rem; }
+.command-search-text { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.icon-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  background: transparent;
+  color: var(--text);
+  border: 1px solid transparent;
+  border-radius: 5px;
+  padding: 0.3rem 0.5rem;
+  font: inherit;
+  font-size: 0.82rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.icon-button:hover:not(:disabled) { background: var(--surface-raised); border-color: var(--line); }
+.icon-button[aria-expanded='false'] { color: var(--text-muted); }
+.icon-button:disabled { color: var(--text-muted); cursor: not-allowed; opacity: 0.6; }
+
+.command-search {
+  flex: 1 1 auto;
+  max-width: 34rem;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  background: var(--surface-sunken);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.35rem 0.6rem;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: text;
+  text-align: left;
+}
+.command-search:hover { border-color: var(--accent-quiet); }
+.command-search-text { flex: 1; }
+.command-search kbd {
+  font-family: ui-monospace, monospace;
+  font-size: 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 0.05rem 0.3rem;
+  color: var(--text-muted);
+}
+
+.command-actions { display: flex; align-items: center; gap: 0.55rem; margin-left: auto; }
+/* Two groups, parted by a hairline: what the platform does, then what you look at. */
+.command-group { display: flex; align-items: center; gap: 0.15rem; }
+.command-views { border-left: 1px solid var(--line); padding-left: 0.55rem; }
+.icon-button.run-action {
+  background: var(--accent-quiet);
+  border-color: var(--accent);
+  color: var(--text);
+  font-weight: 600;
+}
+.icon-button.run-action:hover { background: var(--accent); color: var(--on-accent, #04120f); }
+.command-actions .chip { font-size: 0.72rem; }
+.command-bar form.inline { display: inline; }
+
+/* --- The five regions --------------------------------------------------------------------- */
+
+.shell {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns:
+    var(--explorer-width, 272px) 5px minmax(0, 1fr) 5px var(--inspector-width, 330px);
+}
+.shell.collapsed-explorer { --explorer-width: 0px; }
+.shell.collapsed-inspector { --inspector-width: 0px; }
+.shell.collapsed-explorer > .explorer,
+.shell.collapsed-explorer > [data-resize='explorer'],
+.shell.collapsed-inspector > .inspector,
+.shell.collapsed-inspector > [data-resize='inspector'] { display: none; }
+
+.divider {
+  background: var(--line);
+  border: 0;
+  padding: 0;
+}
+.divider.vertical { cursor: col-resize; }
+.divider.horizontal { cursor: row-resize; height: 5px; }
+.divider:hover, .divider:focus-visible { background: var(--accent); }
+body.resizing { cursor: col-resize; user-select: none; }
+
+.middle {
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr) 5px var(--bench-height, 232px);
+  background: var(--plane);
+}
+/* Each row may be narrower than the table inside it, which then scrolls on its own rather
+   than widening the whole shell. */
+.middle > * { min-width: 0; }
+.shell.collapsed-bench { --bench-height: 0px; }
+.shell.collapsed-bench .bench,
+.shell.collapsed-bench [data-resize='bench'] { display: none; }
+
+/* --- The explorer ------------------------------------------------------------------------- */
+
+.explorer {
+  min-width: 0;
+  overflow: auto;
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+}
+.explorer-head {
+  flex: 0 0 auto;
+  padding: 0.45rem;
+  border-bottom: 1px solid var(--line);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.3rem;
+  align-items: center;
+}
+.explorer-tools { display: flex; gap: 0.1rem; }
+.explorer-tools .icon-button { padding: 0.25rem 0.35rem; }
+.explorer-tools .icon-button[aria-pressed='true'] {
+  background: var(--accent-quiet);
+  border-color: var(--accent);
+}
+
+.tree-pinned { flex: 0 0 auto; border-bottom: 1px solid var(--line); padding: 0.3rem 0 0.35rem; }
+.tree-pinned h2 {
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--text-muted);
+  margin: 0 0 0.1rem 0.6rem;
+}
+.tree-pinned ul { list-style: none; margin: 0; padding: 0; }
+.explorer-head input {
+  width: 100%;
+  background: var(--surface-sunken);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 0.3rem 0.5rem;
+  font: inherit;
+  font-size: 0.82rem;
+}
+.explorer-foot { padding: 0.5rem 0.6rem; margin: auto 0 0; font-size: 0.72rem; }
+
+.tree, .tree-children { list-style: none; margin: 0; padding: 0; }
+.tree { padding: 0.3rem 0; flex: 0 0 auto; }
+
+.tree-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  /* One step per level, the same at every depth, measured from the twisty rather than the text
+     so a branch and the leaves under it line up. */
+  padding: 0.3rem 0.4rem 0.3rem calc(0.35rem + var(--depth, 0) * 1rem);
+  font-size: 0.83rem;
+  line-height: 1.45;
+  cursor: default;
+  border-left: 2px solid transparent;
+  position: relative;
+}
+.tree-row:hover {
+  background: var(--surface-raised);
+  border-left-color: var(--accent-quiet);
+}
+.tree-row:hover .tree-pin, .tree-row:focus-within .tree-pin { opacity: 1; }
+.tree-row[aria-selected='true'] {
+  background: var(--accent-quiet);
+  border-left-color: var(--accent);
+}
+.tree-row-missing { color: var(--text-muted); }
+.tree-row-empty { color: var(--text-muted); font-style: italic; font-size: 0.78rem; }
+
+.tree-twisty {
+  width: 1rem;
+  height: 1rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: 0;
+  color: var(--text-muted);
+  padding: 0;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+.twisty-mark { transition: transform 120ms ease; display: inline-block; }
+.tree-row[aria-expanded='true'] .twisty-mark { transform: rotate(90deg); }
+
+/* A folder and a resource are told apart by ink as well as by glyph and twisty. */
+.tree-icon { color: var(--text-muted); flex: 0 0 auto; font-size: 0.8rem; width: 1rem; text-align: center; }
+.tree-icon-branch { color: var(--accent); }
+
+.tree-pin {
+  background: transparent;
+  border: 0;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  line-height: 1;
+  padding: 0 0.15rem;
+  cursor: pointer;
+  opacity: 0;
+  flex: 0 0 auto;
+}
+.tree-pin[aria-pressed='true'] { opacity: 1; color: var(--warning); }
+.tree-pin:focus-visible { opacity: 1; }
+.tree-label mark {
+  background: var(--accent-quiet);
+  color: var(--text);
+  border-radius: 2px;
+  padding: 0 0.05rem;
+}
+.tree-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  text-decoration: none;
+}
+.tree-row:hover .tree-label { text-decoration: underline; text-underline-offset: 2px; }
+.tree-count {
+  font-variant-numeric: tabular-nums;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  background: var(--surface-sunken);
+  border-radius: 10px;
+  padding: 0 0.35rem;
+}
+.tree-note { font-size: 0.7rem; color: var(--text-muted); }
+
+.dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; background: var(--text-muted); }
+.dot-succeeded, .dot-ok { background: var(--good); }
+.dot-failed, .dot-rejected, .dot-error { background: var(--critical); }
+.dot-running { background: var(--accent); }
+.dot-queued { background: var(--warning); }
+
+/* Icon-only mode: the tree keeps its shape, the words step out of the way. */
+.shell.compact-explorer { --explorer-width: 3rem; }
+.shell.compact-explorer .explorer-head input,
+.shell.compact-explorer .tree-label,
+.shell.compact-explorer .tree-count,
+.shell.compact-explorer .tree-note,
+.shell.compact-explorer .tree-pin,
+.shell.compact-explorer .explorer-foot,
+.shell.compact-explorer .tree-pinned h2 { display: none; }
+.shell.compact-explorer .explorer-head { grid-template-columns: minmax(0, 1fr); }
+.shell.compact-explorer .explorer-tools { flex-direction: column; }
+.shell.compact-explorer .tree-row { padding-left: 0.3rem; justify-content: flex-start; }
+.shell.compact-explorer .tree-twisty { display: none; }
+.shell.compact-explorer .tree-children { display: block; }
+
+/* --- Tabs, breadcrumbs and the workspace ---------------------------------------------------- */
+
+.tab-strip {
+  display: flex;
+  gap: 1px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+}
+.tab {
+  display: inline-flex;
+  align-items: center;
+  background: var(--surface-sunken);
+  border-right: 1px solid var(--line);
+  max-width: 18rem;
+}
+.tab-active { background: var(--plane); box-shadow: inset 0 2px 0 var(--accent); }
+.tab-open {
+  background: transparent;
+  border: 0;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.8rem;
+  padding: 0.35rem 0.4rem 0.35rem 0.6rem;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tab-close {
+  background: transparent;
+  border: 0;
+  color: var(--text-muted);
+  font-size: 0.9rem;
+  line-height: 1;
+  padding: 0 0.45rem;
+  cursor: pointer;
+}
+.tab-close:hover { color: var(--critical); }
+
+.crumbs {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.3rem 0.75rem;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+.crumbs strong { color: var(--text); font-weight: 600; }
+.crumb-sep { color: var(--text-muted); }
+
+.workspace {
+  min-height: 0;
+  overflow: auto;
+  /* Room at the sides, and a reading measure that does not stretch to a 4K width, but no cap
+     on tables and figures, which use whatever width there is. */
+  padding: 1.1rem clamp(0.9rem, 2.2vw, 2rem) 2.5rem;
+  container-type: inline-size;
+}
+.workspace > * { max-width: 110rem; }
+/* Each panel scrolls inside itself rather than pushing the page wider: a 40-column table is
+   read by scrolling the table, not the workstation. */
+.workspace .table-scroll {
+  overflow: auto;
+  max-height: min(32rem, 60vh);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.workspace .table-scroll table { margin: 0; }
+.workspace .table-scroll th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface-raised);
+}
+/* A long identifier breaks where it has to instead of widening its column. */
+.workspace td code, .workspace th code { overflow-wrap: anywhere; }
+.workspace .page-head h1 { overflow-wrap: anywhere; }
+/* A figure gets the height it needs: the drawing runtime sizes to the width it is given, and a
+   clipped chart was the cost of a fixed one. */
+.workspace .figure-drawn .figure-canvas { min-height: min(26rem, 52vh); overflow: visible; }
+@container (min-width: 70rem) {
+  .workspace .figure-drawn .figure-canvas { min-height: min(32rem, 58vh); }
+}
+.workspace > .page-head h1 { font-size: 1.4rem; }
+.workspace-status {
+  color: var(--text-muted);
+  font-size: 0.85rem;
+  padding: 0.5rem 0;
+}
+
+/* --- The activity panel ---------------------------------------------------------------------- */
+
+.bench {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+}
+.bench-tabs {
+  flex: 0 0 auto;
+  display: flex;
+  gap: 0.15rem;
+  padding: 0.25rem 0.4rem 0;
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+}
+.bench-tab {
+  background: transparent;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.78rem;
+  padding: 0.3rem 0.6rem;
+  border-radius: 5px 5px 0 0;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.bench-tab[aria-selected='true'] {
+  color: var(--text);
+  background: var(--plane);
+  border-color: var(--line);
+}
+.tab-count {
+  font-variant-numeric: tabular-nums;
+  font-size: 0.68rem;
+  color: var(--text-muted);
+}
+.bench-panes { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 0.5rem 0.75rem 1rem; }
+.bench-pane h3 { margin: 1rem 0 0.35rem; font-size: 0.82rem; color: var(--text-muted); }
+
+table.dense { width: 100%; border-collapse: collapse; font-size: 0.78rem; }
+/* A column is at least wide enough for its own heading, so names stop wrapping to three lines. */
+table.dense th, table.dense td { min-width: 4.5rem; }
+table.dense th.wide, table.dense td.wide { min-width: 12rem; }
+table.dense th {
+  text-align: left;
+  font-weight: 600;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--line);
+  padding: 0.25rem 0.5rem 0.25rem 0;
+  white-space: nowrap;
+}
+table.dense td {
+  padding: 0.22rem 0.5rem 0.22rem 0;
+  border-bottom: 1px solid var(--surface-sunken);
+  vertical-align: top;
+}
+/* A cell keeps to one line and ends in an ellipsis rather than growing a row four lines tall;
+   the whole value is the cell's title, and the resource's own page has it in full. */
+.bench table.dense td {
+  max-width: 22rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.bench table.dense td.wide { max-width: 28rem; }
+
+/* Sorting, hiding and resizing columns, wherever a table is enhanced. */
+.table-tools {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  margin: 0 0 0.35rem;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+.table-tools input[type='search'] {
+  background: var(--surface-sunken);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 0.2rem 0.45rem;
+  font: inherit;
+  font-size: 0.75rem;
+  min-width: 9rem;
+}
+.table-count { font-variant-numeric: tabular-nums; }
+.columns-menu { position: relative; }
+.columns-list {
+  position: absolute;
+  right: 0;
+  top: 1.6rem;
+  z-index: 12;
+  background: var(--surface-raised);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: var(--shadow);
+  padding: 0.35rem 0.5rem;
+  list-style: none;
+  margin: 0;
+  max-height: 16rem;
+  overflow: auto;
+  min-width: 11rem;
+}
+.columns-list li { display: flex; align-items: center; gap: 0.35rem; padding: 0.1rem 0; }
+.columns-list label { color: var(--text); font-size: 0.75rem; }
+
+th.sortable { cursor: pointer; user-select: none; position: relative; }
+th.sortable:hover { color: var(--text); }
+th.sortable .sort-mark { color: var(--text-muted); font-size: 0.7rem; margin-left: 0.2rem; }
+th[aria-sort='ascending'] .sort-mark, th[aria-sort='descending'] .sort-mark { color: var(--accent); }
+th[aria-sort] { color: var(--text); }
+.col-grip {
+  position: absolute;
+  top: 0;
+  /* Inside its own cell: half of it over the next column was painted over by that column, so
+     the grip could not be grabbed at all. */
+  right: 0;
+  width: 8px;
+  height: 100%;
+  cursor: col-resize;
+  background: transparent;
+  border: 0;
+  padding: 0;
+}
+.col-grip:hover, .col-grip:focus-visible { background: var(--accent); }
+tbody tr:hover { background: var(--surface-raised); }
+.table-empty {
+  padding: 0.8rem 0.5rem;
+  color: var(--text-muted);
+  font-size: 0.78rem;
+}
+.table-pager { display: flex; align-items: center; gap: 0.4rem; margin-top: 0.35rem; font-size: 0.75rem; color: var(--text-muted); }
+
+/* A status reads without colour: a shape, then the word. */
+.state { display: inline-flex; align-items: center; gap: 0.3rem; white-space: nowrap; }
+.state-mark { font-size: 0.75rem; }
+
+/* --- The inspector ----------------------------------------------------------------------------- */
+
+.inspector {
+  min-width: 0;
+  overflow: auto;
+  background: var(--surface);
+  padding: 0.75rem 0.85rem 2rem;
+  container-type: inline-size;
+}
+.inspect-head-top { display: flex; align-items: center; justify-content: space-between; }
+.inspect-hide { padding: 0.15rem 0.35rem; color: var(--text-muted); }
+.inspect-head h2 {
+  font-size: 1rem;
+  margin: 0.35rem 0 0.15rem;
+  overflow-wrap: anywhere;
+  hyphens: auto;
+}
+.inspect-head .meta { font-size: 0.73rem; color: var(--text-muted); overflow-wrap: anywhere; }
+
+.inspect-group { margin-top: 0.9rem; }
+.inspect-group > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  cursor: pointer;
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 0.25rem;
+  margin-bottom: 0.4rem;
+  list-style: none;
+}
+.inspect-group > summary::-webkit-details-marker { display: none; }
+.inspect-group > summary::before {
+  content: '›';
+  transition: transform 120ms ease;
+  display: inline-block;
+  margin-right: 0.25rem;
+}
+.inspect-group[open] > summary::before { transform: rotate(90deg); }
+.inspect-group > summary:hover { color: var(--text); }
+.inspect-group-count { font-variant-numeric: tabular-nums; letter-spacing: 0; }
+
+.inspect-rows { margin: 0; display: grid; gap: 0.25rem; }
+.inspect-rows > div {
+  display: grid;
+  /* The label column holds its own width so values line up down the panel, and gives way
+     when the panel is dragged narrow. */
+  grid-template-columns: minmax(5.5rem, 40%) minmax(0, 1fr);
+  gap: 0.5rem;
+  font-size: 0.78rem;
+  align-items: baseline;
+}
+.inspect-rows.two { grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); }
+.inspect-rows dt { color: var(--text-muted); overflow-wrap: anywhere; }
+.inspect-rows dt.has-help { text-decoration: underline dotted var(--line); cursor: help; }
+.inspect-rows dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+  display: flex;
+  align-items: baseline;
+  gap: 0.3rem;
+}
+.copy-button {
+  background: transparent;
+  border: 0;
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  line-height: 1;
+  padding: 0 0.1rem;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+.copy-button:hover { color: var(--accent); }
+.copy-button[data-copied='yes'] { color: var(--good); }
+@container (max-width: 17rem) {
+  .inspect-rows > div { grid-template-columns: minmax(0, 1fr); gap: 0; }
+}
+.inspect-actions { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.25rem; font-size: 0.8rem; }
+.inspect-empty { color: var(--text-muted); }
+
+/* --- The banner, the palette and the dialogs ------------------------------------------------------- */
+
+.shell-banner {
+  margin: 0;
+  padding: 0.35rem 0.75rem;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  background: var(--surface-sunken);
+  border-top: 1px solid var(--line);
+}
+
+.context-menu {
+  position: fixed;
+  z-index: 25;
+  min-width: 12rem;
+  list-style: none;
+  margin: 0;
+  padding: 0.25rem;
+  background: var(--surface-raised);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: var(--shadow);
+  font-size: 0.8rem;
+}
+.context-menu[hidden] { display: none; }
+.context-menu li { margin: 0; }
+.context-menu button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  color: var(--text);
+  font: inherit;
+  padding: 0.3rem 0.5rem;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.context-menu button:hover, .context-menu button:focus-visible { background: var(--accent-quiet); }
+.context-menu .context-title {
+  padding: 0.2rem 0.5rem 0.3rem;
+  color: var(--text-muted);
+  font-size: 0.72rem;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 0.2rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.palette-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgb(0 0 0 / 45%);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 8vh 1rem 1rem;
+  z-index: 20;
+}
+.palette-backdrop[hidden] { display: none; }
+.palette {
+  width: min(44rem, 100%);
+  background: var(--surface-raised);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+  padding: 0.6rem;
+}
+.palette input {
+  width: 100%;
+  background: var(--surface-sunken);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.5rem 0.65rem;
+  font: inherit;
+}
+.palette-results { list-style: none; margin: 0.5rem 0 0; padding: 0; max-height: 50vh; overflow: auto; }
+.palette-item {
+  display: grid;
+  grid-template-columns: 5.5rem minmax(0, 1fr) auto;
+  gap: 0.6rem;
+  align-items: baseline;
+  padding: 0.3rem 0.45rem;
+  border-radius: 5px;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+.palette-item-active { background: var(--accent-quiet); }
+.palette-kind { font-size: 0.7rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.05em; }
+.palette-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.palette-detail { font-size: 0.72rem; color: var(--text-muted); }
+.palette-empty, .palette-foot { color: var(--text-muted); font-size: 0.75rem; padding: 0.4rem 0.45rem 0; margin: 0; }
+.howto pre {
+  background: var(--surface-sunken);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.6rem 0.75rem;
+  overflow: auto;
+  font-size: 0.78rem;
+}
+.howto h2 { font-size: 1rem; }
+
+/* --- Narrow screens ----------------------------------------------------------------------------------- */
+
+@media (max-width: 960px) {
+  .shell { grid-template-columns: minmax(0, 1fr); }
+  .workstation { overflow-x: hidden; }
+  .shell > .divider.vertical { display: none; }
+  .explorer, .inspector {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    width: min(20rem, 86vw);
+    z-index: 15;
+    box-shadow: var(--shadow);
+    transform: translateX(-100%);
+    transition: transform 160ms ease;
+  }
+  .inspector { right: 0; transform: translateX(100%); }
+  .explorer { left: 0; }
+  .shell.over-explorer .explorer, .shell.over-inspector .inspector { transform: translateX(0); }
+  .command-bar { overflow-x: auto; gap: 0.25rem; }
+  .command-bar .brand-sub, .command-search-text, .command-bar .chip,
+  .command-search kbd { display: none; }
+  .command-views { border-left: 0; padding-left: 0.2rem; }
+  .command-actions { gap: 0.25rem; }
+  .explorer-tools { display: none; }
+  .command-bar .brand strong { font-size: 0.85rem; white-space: nowrap; }
+  .command-search { flex: 0 0 auto; width: 2.6rem; justify-content: center; }
+  .command-actions { gap: 0; }
+  .button-text { display: none; }
+  .explorer-toggle .button-text, .run-action .button-text { display: inline; }
+  .middle { grid-template-rows: auto auto minmax(0, 1fr) 5px var(--bench-height, 180px); }
+  .workspace { padding: 0.75rem 0.7rem 1.5rem; }
+  .inspect-rows dt { font-size: 0.7rem; }
+  .workspace .table-scroll { max-height: none; }
+}
+
+/* Between a laptop and a wide screen the toolbar keeps every control but drops the words,
+   except on Run, which is the action worth naming. */
+@media (max-width: 1460px) and (min-width: 961px) {
+  .command-actions .button-text { display: none; }
+  .command-actions .run-action .button-text { display: inline; }
+  .command-search { max-width: 22rem; }
+}
+@media (max-width: 1120px) and (min-width: 961px) {
+  .command-bar .brand-sub { display: none; }
+  .command-bar .chip { max-width: 7rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .explorer, .inspector, .twisty-mark { transition: none; }
+}

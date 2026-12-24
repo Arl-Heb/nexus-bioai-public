@@ -1,0 +1,33 @@
+{% extends layout %}
+{% import "components.html" as ui %}
+{% block title %}Models{% endblock %}
+{% block content %}
+{{ ui.page_header('Model laboratory', 'Every fitted model in the registry. A model card describes
+what it was fitted on, how it was evaluated, and every independent cohort it has faced since.', none) }}
+<p class="count">{{ '{:,}'.format(total) }} model{{ '' if total == 1 else 's' }} from
+  {{ '{:,}'.format(runs) }} run{{ '' if runs == 1 else 's' }}.</p>
+<div class="table-scroll">
+  <table class="rows-table">
+    <thead><tr><th>Model</th><th>From</th><th>Primary</th><th>Headline metric</th><th>Size</th><th>Created</th></tr></thead>
+    <tbody>
+      {% for row in rows %}
+      <tr>
+        <td><a href="{{ prefix }}/models/{{ row.model.id }}/card">{{ row.model.name }}</a></td>
+        <td><a href="{{ prefix }}/runs/{{ row.run.id }}">{{ row.run.kind }}</a></td>
+        <td>{{ 'yes' if row.model.is_primary else 'no' }}</td>
+        <td>
+          {% set metrics = row.model.metrics %}
+          {% if metrics.get('auroc') is number %}AUROC {{ '%.3f'|format(metrics['auroc']) }}
+          {% elif metrics.get('mean') is number %}{{ metrics.get('metric', 'score') }} {{ '%.3f'|format(metrics['mean']) }}
+          {% else %}<span class="meta">—</span>{% endif %}
+        </td>
+        <td>{{ '{:,.0f}'.format(row.model.size_bytes / 1024) }} KiB</td>
+        <td>{{ row.model.created_at|since }}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="6" class="note">No models yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

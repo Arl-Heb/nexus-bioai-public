@@ -1,0 +1,122 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "nexus-bioai"
+version = "0.1.0"
+description = "Python-first experimental biomedical AI research platform (research use only)"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "alembic>=1.16,<2",
+    "biopython>=1.85",
+    "defusedxml>=0.7",
+    "fastapi>=0.160",
+    "jinja2>=3.1",
+    "httpx2>=2",
+    "numpy>=2.1,<3",
+    "pandas>=3,<4",
+    "psutil>=7,<8",
+    "psycopg[binary]>=3.2,<4",
+    "pydantic>=2.11,<3",
+    "pydantic-settings>=2.9,<3",
+    "pydicom>=3.0.2",
+    "python-multipart>=0.0.20",
+    "rdkit>=2025.3",
+    "scikit-image>=0.26",
+    "scikit-learn>=1.10,<2",
+    "scipy>=1.15,<2",
+    "skops>=0.13",
+    "sqlalchemy>=2.0.40,<3",
+    "tifffile>=2026.12.12",
+    "uvicorn>=0.34",
+    "nibabel>=5.5.0",
+]
+
+# Drawing a figure to SVG or PNG needs vl-convert, which carries Vega-Lite and its fonts as a
+# compiled library (tens of megabytes). A deployment that only serves specifications to a page
+# does not need it, so it is an extra: pip install nexus-bioai[figures].
+[project.optional-dependencies]
+figures = ["vl-convert-python>=1.9.0.post1"]
+
+[project.scripts]
+nexus = "apps.cli:main"
+
+# Installed by default by "uv sync". Heavy packages for later engines (imaging, GPU,
+# chemistry) should become [project.optional-dependencies] when they are first needed.
+[dependency-groups]
+dev = [
+    "bandit>=1.8",
+    "httpx2>=2",
+    "mypy>=1.15",
+    "pandas-stubs>=2.2",
+    "pip-audit>=2.9",
+    "pytest>=8.3",
+    "pytest-cov>=6",
+    "ruff>=0.11",
+    "types-psutil>=7",
+    "vl-convert-python>=1.9.0.post1",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["apps", "nexus"]
+
+[tool.pytest.ini_options]
+addopts = "-ra --strict-markers --strict-config"
+testpaths = ["tests"]
+filterwarnings = ["error"]
+markers = [
+    "integration: needs a reachable PostgreSQL server",
+    "scientific: checks statistical behaviour against synthetic data with known truth",
+]
+
+[tool.coverage.run]
+source = ["apps", "nexus"]
+branch = true
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["A", "ANN", "B", "BLE", "C4", "DTZ", "E", "F", "I", "N", "PIE", "PT", "RET", "RUF", "S", "SIM", "T20", "UP", "W"]
+# Upper-case X/y matrix names follow the scientific Python convention.
+ignore = ["N803", "N806"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["ANN401", "S101", "S105", "S106"]
+"apps/cli.py" = ["T20"]
+"scripts/**" = ["T20"]
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["fastapi.Depends", "fastapi.File", "fastapi.Form", "fastapi.Query"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+untyped_calls_exclude = ["Bio", "rdkit", "skimage", "imageio", "defusedxml", "nibabel"]
+plugins = ["pydantic.mypy"]
+packages = ["apps", "nexus", "scripts", "tests"]
+
+[[tool.mypy.overrides]]
+module = [
+    "Bio.*",
+    "rdkit.*",
+    "sklearn.*",
+    "skops.*",
+    "scipy.*",
+    "skimage.*",
+    "imageio.*",
+    "defusedxml.*",
+]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# RDKit ships stubs that leave out its generated descriptor functions, so following them
+# would reject calls that exist. Treating the package as untyped is the lesser evil.
+module = ["rdkit.*"]
+follow_imports = "skip"
+
+[tool.bandit]
+exclude_dirs = ["tests", ".venv"]

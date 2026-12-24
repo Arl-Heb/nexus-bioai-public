@@ -1,0 +1,566 @@
+"""Superposition against Biopython and against known rotations, and folds with a known answer."""
+
+from dataclasses import replace
+from itertools import combinations
+from pathlib import Path
+
+import numpy as np
+import pytest
+from Bio.PDB.Atom import Atom
+from Bio.PDB.Superimposer import Superimposer
+from numpy.typing import NDArray
+
+from nexus.core.errors import InvalidInputError
+from nexus.datasets.structures import StructureChain, load_structures
+from nexus.datasets.synthetic_structures import (
+    SyntheticStructureConfig,
+    SyntheticStructures,
+    generate_structures,
+)
+from nexus.engines.base import EngineInputs
+from nexus.engines.structures import alignment
+from nexus.engines.structures.alignment import (
+    _agreed,
+    align_pairs,
+    distance_scale,
+    permuted_alignment,
+    structural_alignment,
+    superpose,
+    tm_score,
+)
+from nexus.engines.structures.analysis import (
+    compare_all,
+    helix_fraction,
+    radius_of_gyration,
+    secondary_seed,
+    stated_helix_disagreements,
+)
+from nexus.engines.structures.engine import ProteinStructureEngine
+from nexus.engines.structures.schemas import StructureConfig, StructureResult
+
+pytestmark = pytest.mark.scientific
+
+_PROVENANCE = {
+    "run_id": "11111111-1111-4111-8111-111111111111",
+    "dataset": {"version": 1, "files": [{"name": "a.cif", "sha256": "a" * 64}]},
+    "code": {"version": "0.1.0", "git_commit": None, "uncommitted_changes": False},
+    "environment": {"python": "3.13.0", "platform": "linux", "packages": {"biopython": "1.89"}},
+    "config": {"max_rmsd": 4.0},
+}
+
+
+def rotation(axis: str, degrees: float) -> np.ndarray:
+    angle = np.deg2rad(degrees)
+    cos, sin = np.cos(angle), np.sin(angle)
+    matrices = {
+        "x": [[1, 0, 0], [0, cos, -sin], [0, sin, cos]],
+        "y": [[cos, 0, sin], [0, 1, 0], [-sin, 0, cos]],
+        "z": [[cos, -sin, 0], [sin, cos, 0], [0, 0, 1]],
+    }
+    return np.array(matrices[axis], dtype=float)
+
+
+def trace(count: int = 40, seed: int = 0) -> np.ndarray:
+    return np.random.default_rng(seed).normal(0, 10, (count, 3))
+
+
+def test_a_rigid_motion_is_undone_exactly() -> None:
+    original = trace()
+    moved = original @ rotation("y", 37.0).T + np.array([12.0, -4.0, 30.0])
+    recovered, translation, deviation = superpose(original, moved)
+    assert deviation == pytest.approx(0, abs=1e-9)
+    assert np.allclose(moved @ recovered + translation, original, atol=1e-9)
+    # The rotation is the inverse of the one applied, and it is a rotation, not a reflection.
+    assert np.linalg.det(recovered) == pytest.approx(1)
+    assert np.allclose(recovered, rotation("y", 37.0), atol=1e-9)
+
+
+def test_the_deviation_matches_biopython() -> None:
+    """Biopython's Superimposer solves the same problem; the two must agree."""
+    original, other = trace(seed=1), trace(seed=2)
+
+    def atoms(coordinates: np.ndarray) -> list[Atom]:
+        return [
+            Atom("CA", coordinate, 20.0, 1.0, " ", "CA", index, "C")
+            for index, coordinate in enumerate(coordinates)
+        ]
+
+    reference = Superimposer()
+    reference.set_atoms(atoms(original), atoms(other))
+    _, _, deviation = superpose(original, other)
+    assert reference.rms is not None
+    assert deviation == pytest.approx(reference.rms, rel=1e-6)
+
+
+def test_a_mirror_image_is_not_treated_as_the_same_shape() -> None:
+    original = trace(seed=3)
+    mirrored = original * np.array([1.0, 1.0, -1.0])
+    _, _, deviation = superpose(original, mirrored)
+    assert deviation > 5
+    # The best rotation is still a rotation, never a reflection.
+    recovered, _, _ = superpose(original, mirrored)
+    assert np.linalg.det(recovered) == pytest.approx(1)
+
+
+def test_noise_of_a_known_size_shows_up_in_the_deviation() -> None:
+    original = trace(count=500, seed=4)
+    noise = np.random.default_rng(5).normal(0, 0.5, original.shape)
+    _, _, deviation = superpose(original, original + noise)
+    # Three coordinates each with standard deviation 0.5 give an expected deviation of
+    # 0.5 * sqrt(3) = 0.87 angstrom, less whatever the fitted rotation absorbs.
+    assert deviation == pytest.approx(0.5 * np.sqrt(3), rel=0.05)
+
+
+def test_an_ideal_helix_is_recognised_and_a_random_coil_is_not() -> None:
+    angle = np.deg2rad(100) * np.arange(30)
+    helix = np.stack([2.3 * np.cos(angle), 2.3 * np.sin(angle), 1.5 * np.arange(30)], axis=1)
+    assert helix_fraction(helix) == pytest.approx(1)
+    # A 30-residue helix is a rod 43.5 angstrom long, so its radius of gyration is about
+    # length / sqrt(12) = 12.6, a little more once the 2.3 angstrom radius is included.
+    assert radius_of_gyration(helix) == pytest.approx(13.2, abs=0.3)
+    coil = helix_fraction(trace(seed=6))
+    assert coil is not None
+    assert coil < 0.3
+
+
+def test_a_chain_shorter_than_the_window_has_no_helix_fraction() -> None:
+    assert helix_fraction(trace(count=4)) is None
+
+
+def run(data: SyntheticStructures, directory: Path, **changes: object) -> StructureResult:
+    data.write(directory)
+    inputs = EngineInputs(data.manifest, {name: directory / name for name in data.documents})
+    result = ProteinStructureEngine().run(StructureConfig.model_validate(changes), inputs).result
+    assert isinstance(result, StructureResult)
+    return result
+
+
+def test_the_engine_recovers_the_known_folds(tmp_path: Path) -> None:
+    """With residues paired by sequence, the families are exactly the clusters."""
+    data = generate_structures(SyntheticStructureConfig(families=3, members=3, seed=2))
+    result = run(data, tmp_path, pairing="sequence")
+    assert result.chain_count == 9
+    families: dict[int, set[str]] = {}
+    for name, family in data.folds.items():
+        families.setdefault(family, set()).add(f"{name}:A")
+    assert {frozenset(group.split(", ")) for group in result.clusters} == {
+        frozenset(members) for members in families.values()
+    }
+    within = [
+        pair.rmsd
+        for pair in result.pairs
+        if data.folds[pair.first.split(":")[0]] == data.folds[pair.second.split(":")[0]]
+    ]
+    assert within
+    assert max(within) < 3, "members of one family differ only by noise and a rigid motion"
+
+
+def test_copies_of_one_fold_superpose_to_the_noise_level(tmp_path: Path) -> None:
+    data = generate_structures(
+        SyntheticStructureConfig(families=1, members=2, displacement=0.0, substitution_rate=0.0)
+    )
+    result = run(data, tmp_path, pairing="sequence")
+    assert len(result.pairs) == 1
+    pair = result.pairs[0]
+    assert pair.sequence_identity == pytest.approx(1)
+    assert pair.coverage == pytest.approx(1)
+    assert pair.rmsd == pytest.approx(0, abs=1e-3)
+    assert pair.same_fold
+
+
+def test_unrelated_folds_are_not_called_the_same(tmp_path: Path) -> None:
+    data = generate_structures(SyntheticStructureConfig(families=4, members=1, seed=8))
+    result = run(data, tmp_path, pairing="sequence")
+    assert all(not pair.same_fold for pair in result.pairs)
+    assert len(result.clusters) == 4
+
+
+def test_a_pair_that_barely_aligns_is_not_reported(tmp_path: Path) -> None:
+    data = generate_structures(SyntheticStructureConfig(families=2, members=1, seed=9))
+    result = run(data, tmp_path, pairing="sequence", min_coverage=1.0, min_aligned_residues=1000)
+    assert result.pairs == []
+    assert result.compared_pairs == 1
+    assert any("too little" in warning for warning in result.warnings)
+
+
+def test_the_report_names_what_was_measured(tmp_path: Path) -> None:
+    data = generate_structures(SyntheticStructureConfig(families=1, members=2))
+    result = run(data, tmp_path, pairing="sequence")
+    provenance = _PROVENANCE
+    report = ProteinStructureEngine().render_report(result.model_dump(), data.manifest, provenance)
+    assert "Kabsch" in report
+    assert "Only alpha carbons are compared" in report
+    assert "RMSD" in report
+
+
+def test_a_dataset_of_peptides_is_refused(tmp_path: Path) -> None:
+    """Ten residues is a peptide. Superposing two of those would mean nothing."""
+    data = generate_structures(
+        SyntheticStructureConfig(families=2, members=1, segments=2, segment_length=5)
+    )
+    data.write(tmp_path)
+    with pytest.raises(InvalidInputError) as refusal:
+        load_structures(data.manifest, {name: tmp_path / name for name in data.documents})
+    assert refusal.value.details is not None
+    assert any(issue["code"] == "no_usable_chain" for issue in refusal.value.details)
+
+
+def walk(count: int = 120, seed: int = 0) -> np.ndarray:
+    """A chain of alpha carbons at a plausible spacing, going nowhere in particular."""
+    return np.cumsum(np.random.default_rng(seed).normal(0, 3.8, (count, 3)), axis=0)
+
+
+def test_a_rotated_copy_is_paired_residue_for_residue() -> None:
+    original = walk()
+    moved = original @ rotation("z", 112.0).T + np.array([40.0, -15.0, 5.0])
+    pairs, score = structural_alignment(original, moved)
+    assert len(pairs) == len(original)
+    assert np.array_equal(pairs[:, 0], pairs[:, 1])
+    assert score == pytest.approx(1.0, abs=1e-6)
+
+
+def test_a_fragment_is_found_at_its_place_in_a_longer_chain() -> None:
+    """Nothing says where the shorter chain sits; the alignment has to find the offset."""
+    original = walk()
+    fragment = original[30:90] @ rotation("x", 61.0).T
+    pairs, score = structural_alignment(original, fragment)
+    assert len(pairs) == 60
+    assert set((pairs[:, 0] - pairs[:, 1]).tolist()) == {30}
+    assert score == pytest.approx(1.0, abs=1e-6)
+
+
+def test_unrelated_shapes_score_far_below_the_fold_threshold() -> None:
+    scores = [structural_alignment(walk(seed=seed), walk(seed=seed + 50))[1] for seed in range(8)]
+    assert max(scores) < 0.3, "two chains going nowhere in particular share no fold"
+
+
+def test_the_score_follows_its_published_definition() -> None:
+    """``d0`` and the weighting are Zhang and Skolnick's, and are checked by hand."""
+    assert distance_scale(120) == pytest.approx(1.24 * (105 ** (1 / 3)) - 1.8)
+    assert distance_scale(10) == 0.5, "the formula turns negative on short chains"
+    # Every pair exactly d0 apart counts for half, over the length it is normalised by.
+    scale = distance_scale(100)
+    assert tm_score(np.full(100, scale), 100) == pytest.approx(0.5)
+    assert tm_score(np.zeros(80), 100) == pytest.approx(0.8), "a perfect partial match"
+
+
+def test_the_pairing_maximises_the_score_it_is_given() -> None:
+    """The dynamic programme is checked against every alignment of a small pair of chains."""
+    generator = np.random.default_rng(3)
+    for _ in range(5):
+        score = generator.random((6, 5))
+        pairs = align_pairs(score, gap=-0.6)
+        total = sum(score[row, column] for row, column in pairs) - 0.6 * (
+            # Gaps inside the alignment, in both chains. Ends are free.
+            (pairs[-1][0] - pairs[0][0] + pairs[-1][1] - pairs[0][1]) - 2 * (len(pairs) - 1)
+        )
+        best = max(
+            sum(score[row, column] for row, column in candidate)
+            - 0.6
+            * (
+                (candidate[-1][0] - candidate[0][0] + candidate[-1][1] - candidate[0][1])
+                - 2 * (len(candidate) - 1)
+            )
+            for candidate in _every_alignment(6, 5)
+        )
+        assert total == pytest.approx(best)
+
+
+def _every_alignment(rows: int, columns: int) -> list[list[tuple[int, int]]]:
+    """Every order-preserving, one-to-one pairing of two short chains."""
+    alignments: list[list[tuple[int, int]]] = []
+
+    def extend(current: list[tuple[int, int]], row: int, column: int) -> None:
+        if current:
+            alignments.append(list(current))
+        for next_row in range(row, rows):
+            for next_column in range(column, columns):
+                current.append((next_row, next_column))
+                extend(current, next_row + 1, next_column + 1)
+                current.pop()
+
+    extend([], 0, 0)
+    return alignments
+
+
+def test_a_reversed_chain_is_not_matched_to_itself() -> None:
+    """The alignment keeps the order of both chains, so a mirror in sequence is not found."""
+    original = walk(count=80)
+    pairs, score = structural_alignment(original, original[::-1])
+    assert score < 0.3
+    assert np.all(np.diff(pairs[:, 0]) > 0)
+    assert np.all(np.diff(pairs[:, 1]) > 0)
+
+
+def test_the_fold_is_found_when_the_sequences_are_unrelated(tmp_path: Path) -> None:
+    """The reason this exists: one shape, three members, every residue substituted."""
+    data = generate_structures(
+        SyntheticStructureConfig(families=1, members=3, segments=8, substitution_rate=1.0, seed=5)
+    )
+    by_sequence = run(data, tmp_path, pairing="sequence")
+    assert by_sequence.pairs == [], "no two of these sequences align well enough to compare"
+    assert len(by_sequence.clusters) == 3
+
+    by_shape = run(data, tmp_path, pairing="structure")
+    assert len(by_shape.pairs) == 3
+    assert len(by_shape.clusters) == 1, "all three are one fold"
+    for pair in by_shape.pairs:
+        assert pair.sequence_identity < 0.15
+        assert pair.coverage == pytest.approx(1.0)
+        assert pair.tm_score is not None
+        assert pair.tm_score > 0.85
+        assert pair.tm_score_longer == pytest.approx(pair.tm_score), "the chains are the same size"
+        assert pair.same_fold
+
+
+def test_short_chains_are_flagged_against_the_threshold(tmp_path: Path) -> None:
+    """At 48 residues two of these generated folds superpose well enough to reach 0.5."""
+    data = generate_structures(SyntheticStructureConfig(families=2, members=1, seed=2))
+    result = run(data, tmp_path, pairing="structure")
+    assert any("calibrated on whole domains" in warning for warning in result.warnings)
+    report = ProteinStructureEngine().render_report(result.model_dump(), data.manifest, _PROVENANCE)
+    assert "TM (short)" in report
+    assert "circular permutation" in report
+
+
+def test_the_stated_helices_are_reported_beside_the_inferred_ones(tmp_path: Path) -> None:
+    data = generate_structures(SyntheticStructureConfig(families=2, members=2, segments=8, seed=3))
+    result = run(data, tmp_path)
+    for chain in result.chains:
+        assert chain.stated_helix_fraction is not None
+        assert chain.stated_strand_fraction is not None
+        assert chain.stated_helix_fraction + chain.stated_strand_fraction == pytest.approx(1.0), (
+            "every residue of a generated chain belongs to an element"
+        )
+        # The distance rule misses the residues at each end of a helix, where the window
+        # it uses straddles the junction, so it understates a fraction it cannot overstate.
+        assert chain.helix_fraction is not None
+        assert chain.helix_fraction < chain.stated_helix_fraction
+    report = ProteinStructureEngine().render_report(result.model_dump(), data.manifest, _PROVENANCE)
+    assert "Helical (stated)" in report
+    assert "Strand (stated)" in report
+
+
+def test_a_run_says_when_nothing_states_its_helices(tmp_path: Path) -> None:
+    data = generate_structures(
+        SyntheticStructureConfig(families=1, members=2, state_secondary=False)
+    )
+    result = run(data, tmp_path)
+    assert all(chain.stated_helix_fraction is None for chain in result.chains)
+    assert any("No file states" in warning for warning in result.warnings)
+
+
+def test_the_stated_elements_give_a_starting_pairing(tmp_path: Path) -> None:
+    """Two chains built from the same layout line up on their elements alone."""
+    data = generate_structures(SyntheticStructureConfig(families=1, members=2, segments=6, seed=4))
+    data.write(tmp_path)
+    chains = load_structures(data.manifest, {name: tmp_path / name for name in data.documents})
+    seed = secondary_seed(chains[0], chains[1])
+    assert seed is not None
+    assert len(seed) == len(chains[0])
+    assert np.array_equal(seed[:, 0], seed[:, 1]), "the layouts are identical, so is the pairing"
+    # A chain whose file states nothing cannot seed anything.
+    silent = StructureChain(
+        structure="S",
+        chain="A",
+        sequence=chains[0].sequence,
+        residue_numbers=chains[0].residue_numbers,
+        coordinates=chains[0].coordinates,
+    )
+    assert secondary_seed(chains[0], silent) is None
+
+
+def test_the_starting_pairing_works_on_chains_of_different_length(tmp_path: Path) -> None:
+    """Every real comparison is between chains of different length: 2HHB's own A is 141, B 146."""
+    data = generate_structures(SyntheticStructureConfig(families=1, members=2, segments=6, seed=4))
+    data.write(tmp_path)
+    chains = load_structures(data.manifest, {name: tmp_path / name for name in data.documents})
+    whole, shorter = chains[0], chains[1]
+    cut = len(shorter) - 11
+    trimmed = StructureChain(
+        structure=shorter.structure,
+        chain=shorter.chain,
+        sequence=shorter.sequence[:cut],
+        residue_numbers=shorter.residue_numbers[:cut],
+        coordinates=shorter.coordinates[:cut],
+        secondary=None if shorter.secondary is None else shorter.secondary[:cut],
+    )
+    assert len(trimmed) != len(whole)
+    seed = secondary_seed(whole, trimmed)
+    assert seed is not None
+    assert len(seed) <= len(trimmed)
+    # Pairs are in order and inside both chains, which is what a seed has to promise.
+    assert list(seed[:, 0]) == sorted(seed[:, 0])
+    assert list(seed[:, 1]) == sorted(seed[:, 1])
+    assert seed[:, 0].max() < len(whole)
+    assert seed[:, 1].max() < len(trimmed)
+    # The alignment that uses the seed runs to a score rather than raising.
+    _, score = structural_alignment(whole.coordinates, trimmed.coordinates, extra_seeds=(seed,))
+    assert 0.0 < score <= 1.0
+
+
+def test_a_stated_helix_the_coordinates_do_not_show_is_reported() -> None:
+    """The annotation and the coordinates come from one file, so a disagreement is a fault."""
+    generator = np.random.default_rng(0)
+    # Twelve residues of a real helix, then twelve of an extended strand.
+    angles = np.arange(12) * 100 * np.pi / 180
+    helix = np.stack([2.3 * np.cos(angles), 2.3 * np.sin(angles), 1.5 * np.arange(12)], axis=1)
+    strand = np.stack(
+        [3.4 * np.arange(18), np.zeros(18), np.full(18, 20.0)], axis=1
+    ) + generator.normal(0, 0.05, (18, 3))
+    chain = StructureChain(
+        structure="made_up",
+        chain="A",
+        sequence="A" * 30,
+        residue_numbers=tuple(range(1, 31)),
+        coordinates=np.vstack([helix, strand]),
+        # The file claims the whole chain is one helix; only its first third is.
+        secondary="H" * 30,
+    )
+    reported = stated_helix_disagreements(chain)
+    assert [(item.first_residue, item.last_residue) for item in reported] == [(1, 30)]
+    assert reported[0].confirmed_fraction == pytest.approx(12 / 30, abs=0.05)
+
+    honest = replace(chain, secondary="H" * 12 + "-" * 18)
+    assert stated_helix_disagreements(honest) == []
+    assert stated_helix_disagreements(replace(chain, secondary=None)) == []
+
+
+def test_each_stated_helix_is_judged_on_its_own() -> None:
+    angles = np.arange(14) * 100 * np.pi / 180
+    helix = np.stack([2.3 * np.cos(angles), 2.3 * np.sin(angles), 1.5 * np.arange(14)], axis=1)
+    strand = np.stack([3.4 * np.arange(14), np.zeros(14), np.full(14, 30.0)], axis=1)
+    chain = StructureChain(
+        structure="made_up",
+        chain="A",
+        sequence="A" * 28,
+        residue_numbers=tuple(range(101, 129)),
+        coordinates=np.vstack([helix, strand]),
+        secondary="H" * 14 + "H" * 14,
+    )
+    # One run of 28, so one report; split it and only the second half is reported.
+    split = replace(chain, secondary="H" * 14 + "-" + "H" * 13)
+    reported = stated_helix_disagreements(split)
+    assert [(item.first_residue, item.last_residue) for item in reported] == [(116, 128)]
+
+
+def two_lobes(seed: int) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """One shape in two pieces, and the same shape with the pieces the other way round."""
+    generator = np.random.default_rng(seed)
+    first = np.cumsum(generator.normal(0, 3.8, (60, 3)), axis=0)
+    second = np.cumsum(generator.normal(0, 3.8, (60, 3)), axis=0) + np.array([25.0, 0.0, 0.0])
+    return np.vstack([first, second]), np.vstack([second, first])
+
+
+def test_an_order_preserving_alignment_cannot_match_a_permuted_fold() -> None:
+    chain, permuted = two_lobes(1)
+    _, straight = structural_alignment(chain, permuted)
+    pairs, score, cut = permuted_alignment(chain, permuted)
+    assert straight < 0.6
+    assert score > 0.95
+    assert cut == 60
+    assert len(pairs) == 120
+    # Every residue of each chain is used once, and the pairing does not run in order.
+    assert sorted(pairs[:, 0]) == list(range(120))
+    assert sorted(pairs[:, 1]) == list(range(120))
+    assert not np.all(np.diff(pairs[:, 1]) > 0)
+
+
+def test_the_permutation_search_finds_nothing_in_two_unrelated_shapes() -> None:
+    generator = np.random.default_rng(7)
+    first = np.cumsum(generator.normal(0, 3.8, (90, 3)), axis=0)
+    second = np.cumsum(generator.normal(0, 3.8, (90, 3)), axis=0)
+    _, straight = structural_alignment(first, second)
+    _, score, _ = permuted_alignment(first, second)
+    # Cutting gives the search more freedom, so it may score a little higher; the engine only
+    # believes a gain of 0.1, and two unrelated traces do not reach it.
+    assert score - straight < 0.1
+
+
+def lobed_chain(name: str, coordinates: NDArray[np.float64]) -> StructureChain:
+    return StructureChain(
+        structure=name,
+        chain="A",
+        sequence="A" * len(coordinates),
+        residue_numbers=tuple(range(1, len(coordinates) + 1)),
+        coordinates=coordinates,
+    )
+
+
+def test_the_engine_finds_a_permutation_only_when_it_is_asked_to() -> None:
+    chain, permuted = two_lobes(3)
+    chains = [lobed_chain("straight", chain), lobed_chain("permuted", permuted)]
+    # Half of one chain superposes on half of the other, which reaches a TM-score of exactly
+    # 0.5, so the threshold has to be above that for the straight alignment to have failed.
+    settings = {"min_coverage": 0.5, "min_aligned_residues": 30, "min_tm_score": 0.7}
+
+    quiet = compare_all(chains, StructureConfig(**settings)).pairs
+    assert quiet[0].circular_permutation_at is None
+    assert not quiet[0].same_fold
+
+    searched = compare_all(
+        chains, StructureConfig(**settings, find_circular_permutations=True)
+    ).pairs
+    assert searched[0].circular_permutation_at == 61
+    assert searched[0].same_fold
+    assert searched[0].tm_score is not None
+    assert searched[0].tm_score > 0.95
+
+
+def test_the_map_places_the_chains_by_their_superposition(tmp_path: Path) -> None:
+    """Chains of one family sit closer to each other on the map than to another family's."""
+    data = generate_structures(SyntheticStructureConfig(families=3, members=3, seed=2))
+    result = run(data, tmp_path, pairing="structure")
+    placed = result.similarity_map
+    assert placed is not None
+    assert placed.label_name == "Fold"
+    points = dict(zip(placed.names, placed.coordinates, strict=True))
+    # A chain is named for its entry and its chain: "SYNS00001000:A" comes from SYNS00001000.
+    fold = {name: data.folds[name.split(":")[0]] for name in placed.names}
+    assert len(set(fold.values())) == 3
+    for name, point in points.items():
+        mine = [
+            _apart(point, points[other])
+            for other in points
+            if other != name and fold[other] == fold[name]
+        ]
+        theirs = [_apart(point, points[other]) for other in points if fold[other] != fold[name]]
+        assert max(mine) < min(theirs), f"{name} sits nearer another family than its own"
+
+
+def test_no_map_where_the_pairing_gives_no_score(tmp_path: Path) -> None:
+    """A sequence pairing has no TM-score, so there is no distance to place a chain by."""
+    data = generate_structures(SyntheticStructureConfig(families=3, members=2, seed=2))
+    assert run(data, tmp_path, pairing="sequence").similarity_map is None
+
+
+def _apart(first: list[float], second: list[float]) -> float:
+    return float(sum((a - b) ** 2 for a, b in zip(first, second, strict=True)) ** 0.5)
+
+
+def test_what_two_pairings_agree_on_is_a_seed_of_its_own() -> None:
+    first = np.array([[0, 0], [1, 1], [2, 5], [3, 6]], dtype=np.int64)
+    second = np.array([[0, 0], [1, 1], [2, 2], [3, 6]], dtype=np.int64)
+    shared = _agreed(first, second)
+    assert shared.tolist() == [[0, 0], [1, 1], [3, 6]]
+    assert _agreed(first, np.zeros((0, 2), dtype=np.int64)).shape == (0, 2)
+
+
+def test_combining_the_seeds_never_makes_a_pairing_worse(tmp_path: Path) -> None:
+    """The combination is only accepted when it beats every seed refined on its own."""
+    data = generate_structures(
+        SyntheticStructureConfig(
+            families=3, members=2, seed=7, displacement=1.6, substitution_rate=0.6
+        )
+    )
+    data.write(tmp_path)
+    chains = load_structures(data.manifest, {name: tmp_path / name for name in data.documents})
+    saved = alignment._COMBINED_SEEDS
+    for first, second in combinations(chains, 2):
+        with_combination = structural_alignment(first.coordinates, second.coordinates)[1]
+        alignment._COMBINED_SEEDS = 0
+        try:
+            alone = structural_alignment(first.coordinates, second.coordinates)[1]
+        finally:
+            alignment._COMBINED_SEEDS = saved
+        assert with_combination >= alone - 1e-9
