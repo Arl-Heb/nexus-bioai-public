@@ -1,13 +1,19 @@
 """Index what runs named, and look up where else it was named."""
 
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from uuid import UUID
 
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from nexus.entities.extract import MATCHED_ON, ExtractedEntity, entities_in
+from nexus.entities.extract import (
+    MATCHED_ON,
+    MATCHED_THROUGH_ANNOTATION,
+    ExtractedEntity,
+    entities_in,
+    genes_behind,
+)
 from nexus.entities.models import RunEntity
 from nexus.experiments.models import AnalysisRun
 
@@ -18,6 +24,9 @@ class Appearance:
     run_kind: str
     role: str
     label: str
+    matched_on: str
+    """What the other end rests on. A run that worked in probes meets a run that worked in
+    genes only through an annotation, and the reader should see which it was."""
 
 
 @dataclass(frozen=True)
@@ -30,11 +39,18 @@ class EntityLinks:
     appears_in: list[Appearance]
 
 
-def index_run(session: Session, run: AnalysisRun) -> int:
-    """Replaces anything indexed for this run before."""
+def index_run(
+    session: Session, run: AnalysisRun, *, annotation: Mapping[str, str] | None = None
+) -> int:
+    """Replaces anything indexed for this run before.
+
+    With an annotation, a run that worked in probes also indexes the genes behind them, so it
+    can meet a run that worked in genes. Those rows say they came through the annotation.
+    """
     if run.result is None:
         return 0
     found = entities_in(run.kind, run.result)
+    through = genes_behind(found, annotation) if annotation else []
     session.execute(delete(RunEntity).where(RunEntity.run_id == run.id))
     session.add_all(
         RunEntity(
@@ -45,12 +61,13 @@ def index_run(session: Session, run: AnalysisRun) -> int:
             label=entity.label,
             role=entity.role,
             rank=entity.rank,
-            matched_on=MATCHED_ON,
+            matched_on=basis,
         )
-        for entity in found
+        for entities, basis in ((found, MATCHED_ON), (through, MATCHED_THROUGH_ANNOTATION))
+        for entity in entities
     )
     session.commit()
-    return len(found)
+    return len(found) + len(through)
 
 
 def entities_of_run(
@@ -110,7 +127,13 @@ def _elsewhere(
         # from another, so the pair itself is checked here.
         if key in wanted:
             found.setdefault(key, []).append(
-                Appearance(run_id=row.run_id, run_kind=run_kind, role=row.role, label=row.label)
+                Appearance(
+                    run_id=row.run_id,
+                    run_kind=run_kind,
+                    role=row.role,
+                    label=row.label,
+                    matched_on=row.matched_on,
+                )
             )
     return found
 

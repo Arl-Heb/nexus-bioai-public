@@ -123,9 +123,11 @@ def _in_common(
     if matched_on:
         lines += [
             f"Two runs name the same thing when their identifiers agree ({matched_on}). "
-            "Nothing here is matched by similarity of name, so a study whose runs identify "
-            "the same gene in different ways — a probe set in one and a symbol in another — "
-            "will show no overlap even where there is one.",
+            "Nothing here is matched by similarity of name. A run that worked in probes also "
+            "names the genes its own platform's annotation gives for them, where the dataset "
+            "carried one, and such a row says which probe it was measured as; a study whose "
+            "runs identify the same gene in different ways and carry no annotation will show "
+            "no overlap even where there is one.",
             "",
         ]
     return lines

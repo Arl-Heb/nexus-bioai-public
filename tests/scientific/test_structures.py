@@ -11,6 +11,7 @@ from Bio.PDB.Superimposer import Superimposer
 from numpy.typing import NDArray
 
 from nexus.core.errors import InvalidInputError
+from nexus.datasets.secondary import STRAND
 from nexus.datasets.structures import StructureChain, load_structures
 from nexus.datasets.synthetic_structures import (
     SyntheticStructureConfig,
@@ -29,11 +30,14 @@ from nexus.engines.structures.alignment import (
     tm_score,
 )
 from nexus.engines.structures.analysis import (
+    _in_register,
+    _runs,
     compare_all,
     helix_fraction,
     radius_of_gyration,
     secondary_seed,
     stated_helix_disagreements,
+    unpaired_strands,
 )
 from nexus.engines.structures.engine import ProteinStructureEngine
 from nexus.engines.structures.schemas import StructureConfig, StructureResult
@@ -125,6 +129,63 @@ def test_an_ideal_helix_is_recognised_and_a_random_coil_is_not() -> None:
 
 def test_a_chain_shorter_than_the_window_has_no_helix_fraction() -> None:
     assert helix_fraction(trace(count=4)) is None
+
+
+def _strands_called_paired(data: SyntheticStructures, directory: Path) -> tuple[int, int]:
+    """(strands stated, strands pairing with another of the same chain)."""
+    data.write(directory)
+    chains = load_structures(data.manifest, {name: directory / name for name in data.documents})
+    stated = sum(len(_runs(chain.secondary or "", STRAND)) for chain in chains)
+    lone = sum(len(unpaired_strands(chain)) for chain in chains)
+    return stated, stated - lone
+
+
+def test_a_planted_sheet_is_found_and_a_lone_strand_is_not(tmp_path: Path) -> None:
+    """Hairpins are two strands side by side; the rest of a fold's strands pair with nothing."""
+    paired = generate_structures(
+        SyntheticStructureConfig(
+            families=3,
+            members=2,
+            segments=5,
+            segment_length=10,
+            hairpins=2,
+            displacement=0.5,
+            seed=2,
+            cohort_seed=3,
+        )
+    )
+    alone = generate_structures(
+        SyntheticStructureConfig(
+            families=3,
+            members=2,
+            segments=5,
+            segment_length=10,
+            hairpins=0,
+            displacement=0.5,
+            seed=2,
+            cohort_seed=3,
+        )
+    )
+
+    stated, called = _strands_called_paired(paired, tmp_path / "paired")
+    # Six chains, two hairpins each: 24 of the stated strands were planted as pairs.
+    assert stated >= 24
+    assert called >= 24
+
+    stated_alone, called_alone = _strands_called_paired(alone, tmp_path / "alone")
+    assert stated_alone > 0
+    assert called_alone == 0, "a fold's own strands do not lie alongside one another"
+
+
+def test_the_pairing_rule_asks_for_residues_in_order_not_merely_close() -> None:
+    """Two strands crossing at a right angle come close without pairing."""
+    along = np.stack([np.zeros(10), np.zeros(10), np.arange(10) * 3.4], axis=1)
+    across = np.stack([np.arange(10) * 3.4 - 15.0, np.full(10, 4.8), np.full(10, 15.0)], axis=1)
+    stacked = np.vstack([along, across])
+
+    assert _in_register(stacked, (0, 9), (10, 19)) < 3
+    beside = along + np.array([0.0, 4.8, 0.0])
+    assert _in_register(np.vstack([along, beside]), (0, 9), (10, 19)) >= 3
 
 
 def run(data: SyntheticStructures, directory: Path, **changes: object) -> StructureResult:
@@ -564,3 +625,61 @@ def test_combining_the_seeds_never_makes_a_pairing_worse(tmp_path: Path) -> None
         finally:
             alignment._COMBINED_SEEDS = saved
         assert with_combination >= alone - 1e-9
+
+
+def _permuted_set(tmp_path: Path, displacement: float) -> tuple[SyntheticStructures, list[Path]]:
+    data = generate_structures(
+        SyntheticStructureConfig(
+            families=2,
+            members=1,
+            permuted_members=1,
+            segments=5,
+            segment_length=14,
+            displacement=displacement,
+            seed=11,
+        )
+    )
+    data.write(tmp_path)
+    return data, [tmp_path / name for name in data.documents]
+
+
+def test_the_generator_builds_a_fold_its_chain_visits_in_another_order(tmp_path: Path) -> None:
+    data, _ = _permuted_set(tmp_path, 0.3)
+    chains = {
+        chain.name: chain
+        for chain in load_structures(
+            data.manifest, {name: tmp_path / name for name in data.documents}
+        )
+    }
+    assert len(data.permutation_cuts) == 2
+    for name, join in data.permutation_cuts.items():
+        plain, permuted = chains[f"{name[:-3]}000:A"], chains[f"{name}:A"]
+        assert len(plain) == len(permuted)
+        straight_pairs, straight = structural_alignment(plain.coordinates, permuted.coordinates)
+        _, rotated, cut = permuted_alignment(plain.coordinates, permuted.coordinates)
+        # An ordered alignment leaves the displaced piece out; cutting the chain recovers it.
+        assert len(straight_pairs) / len(plain) < 0.9
+        assert rotated > straight + 0.1
+        assert abs(permuted.residue_numbers[cut] - join) <= 3
+
+
+def test_a_permutation_is_reported_even_where_the_ordered_alignment_scored_well(
+    tmp_path: Path,
+) -> None:
+    """The gap this closes: a straight alignment over 0.5 used to stop the search being run."""
+    data, _ = _permuted_set(tmp_path, 0.3)
+    searched = run(data, tmp_path, pairing="structure", find_circular_permutations=True)
+    quiet = run(data, tmp_path, pairing="structure")
+    found = {
+        frozenset((pair.first, pair.second)): pair
+        for pair in searched.pairs
+        if pair.circular_permutation_at is not None
+    }
+    for name in data.permutation_cuts:
+        pair = found[frozenset((f"{name[:-3]}000:A", f"{name}:A"))]
+        # What used to stop the search: the ordered alignment was already good enough to call
+        # the two the same fold, so nothing looked for a cut.
+        assert pair.tm_score is not None
+        assert pair.tm_score >= 0.5
+        assert pair.same_fold
+    assert all(pair.circular_permutation_at is None for pair in quiet.pairs)

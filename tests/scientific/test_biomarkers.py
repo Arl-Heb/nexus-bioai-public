@@ -564,6 +564,58 @@ def test_the_training_subjects_are_recorded_as_digests_not_as_identifiers(
     assert len(recorded) < len(identifiers)
 
 
+def _selected_by_a_model(training: SyntheticDataset, engine_inputs: InputsFactory) -> list[str]:
+    model = BiomarkerDiscoveryEngine().run(config(), engine_inputs(training)).models[0]
+    return list(model.context["selected_features"])
+
+
+def test_features_the_cohort_lacks_are_filled_and_said_to_be(
+    strong: SyntheticDataset, engine_inputs: InputsFactory
+) -> None:
+    """Allowed, because a cohort measured on another platform is the usual case, but the run has
+    to say the model predicted without them."""
+    selected = _selected_by_a_model(strong, engine_inputs)
+    external = generate(SyntheticConfig(dataset_id="external", cohort_seed=2, features=300))
+    thinned = replace(external, counts=external.counts.drop(columns=selected[:2]))
+    result = validated(strong, thinned, engine_inputs, allow_missing_features=True)
+    assert result.absent_selected_features == sorted(selected[:2])
+    assert any(
+        f"2 of the {len(selected)} features the model selected are not in this cohort" in warning
+        for warning in result.warnings
+    )
+
+
+def test_a_cohort_whose_values_sit_elsewhere_is_called_shifted(
+    strong: SyntheticDataset, engine_inputs: InputsFactory
+) -> None:
+    external = generate(SyntheticConfig(dataset_id="external", cohort_seed=2, features=300))
+    # The model's own features multiplied by sixteen, which is four on the log2 scale. Lifting
+    # every feature would be cancelled by the library-size normalisation, as it should be.
+    counts = external.counts.copy()
+    selected = _selected_by_a_model(strong, engine_inputs)
+    counts[selected] = counts[selected] * 16
+    lifted = replace(external, counts=counts)
+    result = validated(strong, lifted, engine_inputs)
+    assert any("suggests a cohort or batch shift" in warning for warning in result.warnings)
+    # A shift of this size is also what breaks the 0.5 threshold while the ranking survives,
+    # which is the other warning worth having, so it is checked where it actually happens.
+    if result.external.auroc >= 0.75:
+        assert result.external.balanced_accuracy < 0.6
+        assert any("the calibration does not" in warning for warning in result.warnings)
+        assert result.at_matched_prevalence is not None
+
+
+def test_holes_in_the_cohort_are_filled_from_the_training_medians(
+    strong: SyntheticDataset, engine_inputs: InputsFactory
+) -> None:
+    external = generate(SyntheticConfig(dataset_id="external", cohort_seed=2, features=300))
+    selected = _selected_by_a_model(strong, engine_inputs)
+    counts = external.counts.astype("Int64")
+    counts.loc[counts.index[:4], selected[0]] = pd.NA
+    result = validated(strong, replace(external, counts=counts), engine_inputs)
+    assert any("filled with medians from the training cohort" in w for w in result.warnings)
+
+
 def test_external_validation_requires_the_model_features(
     strong: SyntheticDataset, engine_inputs: InputsFactory
 ) -> None:
@@ -1168,3 +1220,50 @@ def test_matching_keeps_the_order_of_a_sample_s_values() -> None:
     # Every sample now holds the same multiset of values, which is what makes two cohorts
     # comparable, and the ranking inside each sample is untouched.
     assert matched.iloc[1].rank().to_list() == values.iloc[1].rank().to_list()
+
+
+RUN_PROVENANCE = {
+    "run_id": "11111111-1111-4111-8111-111111111111",
+    "dataset": {"version": 1, "files": []},
+    "code": {"version": "0.1.0", "git_commit": None, "uncommitted_changes": False},
+    "environment": {"python": "3.13.0", "platform": "linux", "packages": {}},
+    # The card reads the run's own config, which always names the two classes.
+    "config": {"label_column": "condition", "positive_class": "case", "negative_class": "control"},
+}
+
+
+def test_the_model_card_carries_the_numbers_and_the_prohibited_uses(
+    strong: SyntheticDataset, engine_inputs: InputsFactory
+) -> None:
+    """Nothing had ever rendered this card, and it is the document a reader of a model trusts."""
+    result = discover(engine_inputs(strong))
+    model = result.models[0]
+    card = BiomarkerDiscoveryEngine().render_model_card(
+        model.name, result.model_dump(), strong.manifest, RUN_PROVENANCE, []
+    )
+    assert model.name.replace("_", " ") in card.replace("_", " ")
+    assert f"{model.held_out.auroc:.3f}" in card
+    assert "Prohibited uses" in card
+    assert "No external validation has been run for this model." in card
+
+
+def test_the_independent_set_report_says_what_the_cohort_shares(
+    strong: SyntheticDataset, engine_inputs: InputsFactory
+) -> None:
+    """The other report nothing had rendered."""
+    external = generate(
+        SyntheticConfig(dataset_id="external", cohort_seed=2, log2_fold_change=1.5, features=300)
+    )
+    model = BiomarkerDiscoveryEngine().run(config(), engine_inputs(strong)).models[0]
+    settings = ExternalValidationConfig(
+        model_id="00000000-0000-0000-0000-000000000000", bootstrap_samples=200
+    )
+    output = ExternalValidationEngine().run(settings, replace(engine_inputs(external), model=model))
+    result = ExternalValidationResult.model_validate(output.result.model_dump())
+    report = ExternalValidationEngine().render_report(
+        output.result.model_dump(), external.manifest, RUN_PROVENANCE
+    )
+    assert f"{result.external.auroc:.3f}" in report
+    assert "external" in report
+    for warning in result.warnings:
+        assert warning in report

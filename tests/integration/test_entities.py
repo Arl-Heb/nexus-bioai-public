@@ -2,16 +2,22 @@
 
 import zipfile
 from io import BytesIO
+from pathlib import Path
 from uuid import UUID
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, delete, select
+from sqlalchemy.orm import Session
 
+from apps import cli
 from nexus.accounts.models import ApiKey
 from nexus.accounts.service import create_key, grant_project
+from nexus.core.config import Settings
 from nexus.core.database import create_session_factory
 from nexus.entities.models import RunEntity
-from nexus.entities.service import index_everything
+from nexus.entities.service import extracted_for, index_everything, index_run
+from nexus.experiments.models import AnalysisRun
 from nexus.experiments.worker import Worker
 from tests.integration.test_notes import Submit, submit, worker
 
@@ -193,3 +199,76 @@ def test_the_study_carries_what_people_wrote_about_the_runs(
     assert "### Noted by hand, not by the engine" in study
     assert "> The second cohort is the one to believe." in study
     assert "about the volcano figure" in study
+
+
+def test_the_study_can_be_written_from_the_command_line(
+    client: TestClient,
+    submit: Submit,
+    worker: Worker,
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The same document the route writes, without an API key or a running server."""
+    first = client.get(f"/api/v1/runs/{submit().json()['id']}").json()
+    worker.run_next()
+    second = client.get(f"/api/v1/runs/{submit().json()['id']}").json()
+    worker.run_next()
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+
+    document = tmp_path / "study.md"
+    monkeypatch.setattr(
+        "sys.argv",
+        ["nexus", "study", first["id"], second["id"], str(document), "--title", "From a terminal"],
+    )
+    cli.main()
+    written = document.read_text()
+    assert written.startswith("# From a terminal")
+    assert first["id"] in written
+    assert second["id"] in written
+
+    packed = tmp_path / "study.zip"
+    monkeypatch.setattr("sys.argv", ["nexus", "study", first["id"], str(packed), "--no-pictures"])
+    cli.main()
+    with zipfile.ZipFile(packed) as archive:
+        names = archive.namelist()
+    assert "study.md" in names
+    assert f"runs/{first['id']}/results.json" in names
+
+
+def test_a_probe_study_and_a_gene_study_meet_through_the_annotation(
+    client: TestClient, session: Session, submit: Submit, worker: Worker
+) -> None:
+    """Without the platform's own annotation these two runs share nothing at all, which is the
+    gap decision 202 closes.
+    """
+    probes = client.get(f"/api/v1/runs/{submit().json()['id']}").json()
+    worker.run_next()
+    genes = client.get(f"/api/v1/runs/{submit().json()['id']}").json()
+    worker.run_next()
+
+    first = session.get(AnalysisRun, UUID(probes["id"]))
+    second = session.get(AnalysisRun, UUID(genes["id"]))
+    assert first is not None
+    assert second is not None
+    named = [item.entity_id for item in extracted_for(first.kind, first.result or {})]
+    assert named, "the run found something to name"
+    # The second run is made to speak in gene symbols, as a run with feature_space=gene_symbol
+    # would, and the first keeps its probes.
+    second.result = {"differential": {"features": [{"feature_id": "CYP1B1", "q_value": 0.001}]}}
+    index_run(session, second)
+    index_run(session, first, annotation={named[0]: "CYP1B1 /// 1545"})
+
+    entities = client.get(f"/api/v1/runs/{probes['id']}/entities").json()["entities"]
+    through = [item for item in entities if item["entity_id"] == "CYP1B1"]
+    assert through, "the gene behind the probe should be indexed beside it"
+    assert through[0]["matched_on"] == "gene the dataset's own annotation gives for the feature"
+    assert through[0]["role"].endswith(f"measured as {named[0]}")
+    where = through[0]["appears_in"]
+    assert [place["run_id"] for place in where] == [genes["id"]]
+    # The other end rested on its own identifier, and the reader is told so.
+    assert where[0]["matched_on"] == "identifier as the dataset carries it"
+    # The probe itself is still indexed as a probe, and still matches only a probe.
+    probe_row = next(item for item in entities if item["entity_id"] == named[0])
+    assert probe_row["matched_on"] == "identifier as the dataset carries it"
+    assert probe_row["appears_in"] == []

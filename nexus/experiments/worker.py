@@ -22,6 +22,8 @@ from nexus.core.database import SessionFactory, create_session_factory
 from nexus.core.errors import NexusError
 from nexus.core.logging import log_context
 from nexus.core.storage import LocalObjectStore
+from nexus.datasets.features import ENTREZ_COLUMN, GENE_COLUMN, MULTIPLE, read_annotation
+from nexus.datasets.manifest import DatasetManifest, FileRole
 from nexus.datasets.service import get_version, verified_files
 from nexus.engines.base import EngineInputs, ReferenceDataset, TrainedModel
 from nexus.engines.registry import get_engine
@@ -164,12 +166,45 @@ class Worker:
             # Indexed after the run is safely stored, and separately: a result that cannot be
             # indexed is still a result, so a fault here must not lose the run.
             try:
-                index_run(session, run)
+                index_run(session, run, annotation=self._gene_annotation(run, manifest, inputs))
             except SQLAlchemyError:
                 logger.exception(
                     "the run's entities could not be indexed", extra={"run": str(run.id)}
                 )
                 session.rollback()
+
+    def _gene_annotation(
+        self, run: AnalysisRun, manifest: DatasetManifest, inputs: EngineInputs
+    ) -> dict[str, str] | None:
+        """The probe-to-gene mapping this dataset carries, so a run that worked in probes can
+        be found by a run that worked in genes.
+
+        None where the run already worked in genes, or the dataset has no annotation.
+        """
+        if run.config.get("feature_space", "feature") != "feature":
+            return None
+        file = manifest.optional_file(FileRole.FEATURE_ANNOTATION)
+        if file is None:
+            return None
+        try:
+            path = inputs.files[file.name]
+            symbols = read_annotation(path, GENE_COLUMN)
+            try:
+                identifiers = read_annotation(path, ENTREZ_COLUMN)
+            except NexusError:
+                # An annotation fetched before the gene id column existed carries symbols only.
+                identifiers = {}
+        except (NexusError, KeyError, OSError):
+            logger.warning("the feature annotation could not be read", extra={"run": str(run.id)})
+            return None
+        # One entry per name the annotation gives, symbol or stable id, because a gene-level run
+        # may have worked in either.
+        return {
+            probe: MULTIPLE.join(
+                part for part in (symbols.get(probe, ""), identifiers.get(probe, "")) if part
+            )
+            for probe in set(symbols) | set(identifiers)
+        }
 
     def _load_model(self, session: Session, run: AnalysisRun) -> TrainedModel | None:
         if "model_id" not in run.config:

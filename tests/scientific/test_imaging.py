@@ -3,6 +3,7 @@
 import gc
 from dataclasses import replace
 from datetime import date
+from itertools import pairwise
 from pathlib import Path
 
 import imageio.v3 as iio
@@ -1691,3 +1692,244 @@ def test_a_control_photographed_too_brightly_is_left_out(tmp_path: Path) -> None
     assert np.allclose(
         np.asarray(measure_bleed(within, _stains(within)).matrix), planted, atol=0.01
     )
+
+
+def _swaps(step: float, wander: float, seed: int, *, predict: bool) -> tuple[int, int]:
+    """Identities swapped, and tracks found, against the paths the generator planted."""
+    from nexus.engines.imaging.analysis import describe_objects, segment
+    from nexus.engines.imaging.tracking import link
+
+    data = generate_images(
+        SyntheticImageConfig(
+            images=2,
+            size=256,
+            objects=18,
+            extra_objects=0,
+            radius=6.0,
+            frames=12,
+            step=step,
+            wander=wander,
+            seed=seed,
+        )
+    )
+    name = sorted(data.planes)[0]
+    planted = data.tracks[name]
+    centroids, areas = [], []
+    for plane in data.planes[name]:
+        labels, _ = segment(
+            plane, smoothing=1.0, minimum_pixels=20, exclude_border=False, split_touching=True
+        )
+        found = describe_objects(labels, plane, 500)
+        centroids.append(
+            np.array(
+                [[item.centroid_row, item.centroid_column] for item in found], dtype=float
+            ).reshape(-1, 2)
+        )
+        areas.append(np.array([item.area for item in found], dtype=float))
+
+    tracks = link(centroids, areas, max(step, 1.0) * 2.5 + wander * 2, predict=predict)
+    swapped = 0
+    for track in tracks:
+        # Which planted disc each point of the track is nearest: a change is a swap.
+        nearest = [
+            int(
+                np.argmin(
+                    [np.hypot(row - path[frame][0], column - path[frame][1]) for path in planted]
+                )
+            )
+            for frame, row, column in zip(track.frames, track.rows, track.columns, strict=True)
+        ]
+        swapped += sum(1 for before, after in pairwise(nearest) if before != after)
+    return swapped, len(tracks)
+
+
+def test_predicting_the_motion_helps_where_objects_travel_straight() -> None:
+    """And is asked for rather than assumed, because on a random walk it does the opposite."""
+    plain = [0, 0]
+    predicted = [0, 0]
+    for seed in range(6):
+        for total, flag in ((plain, False), (predicted, True)):
+            swapped, tracks = _swaps(8.0, 0.3, seed, predict=flag)
+            total[0] += swapped
+            total[1] += tracks
+    assert predicted[0] < plain[0] / 1.5
+    # The same objects are followed; it is who they are called that changes.
+    assert predicted[1] == plain[1]
+
+
+def test_predicting_the_motion_hurts_where_objects_wander() -> None:
+    """The measurement that keeps it off by default."""
+    plain = [0, 0]
+    predicted = [0, 0]
+    for seed in range(6):
+        for total, flag in ((plain, False), (predicted, True)):
+            swapped, tracks = _swaps(1.0, 6.0, seed, predict=flag)
+            total[0] += swapped
+            total[1] += tracks
+    assert predicted[0] > plain[0]
+    # And it breaks the tracks into more pieces, which is the worse half of it.
+    assert predicted[1] > plain[1] * 1.2
+
+
+def _divided(seed: int, dividing: int, *, follow: bool = True) -> tuple[int, int, int, int]:
+    """Planted divisions, tracks called a division, calls whose lineage agrees, and joins."""
+    from nexus.engines.imaging.analysis import describe_objects, segment
+    from nexus.engines.imaging.tracking import link
+
+    divide_at = 4
+    data = generate_images(
+        SyntheticImageConfig(
+            images=2,
+            size=384,
+            objects=6,
+            extra_objects=0,
+            radius=10.0,
+            radius_spread=0.5,
+            frames=12,
+            step=3.0,
+            wander=0.3,
+            divide_at_frame=divide_at,
+            dividing_discs=dividing,
+            seed=seed,
+        )
+    )
+    name = sorted(data.planes)[0]
+    centroids, areas = [], []
+    for plane in data.planes[name]:
+        labels, _ = segment(
+            plane, smoothing=1.0, minimum_pixels=30, exclude_border=False, split_touching=True
+        )
+        found = describe_objects(labels, plane, 500)
+        centroids.append(
+            np.array(
+                [[item.centroid_row, item.centroid_column] for item in found], dtype=float
+            ).reshape(-1, 2)
+        )
+        areas.append(np.array([item.area for item in found], dtype=float))
+    tracks = link(centroids, areas, maximum_step=15.0, follow_divisions=follow)
+    by_id = {track.identifier: track for track in tracks}
+    planted = data.divisions[name]
+    paths, starts = data.tracks[name], data.track_starts[name]
+
+    def nearest(frame: int, place: tuple[float, float]) -> tuple[int | None, float]:
+        best, far = None, 1e9
+        for which, path in enumerate(paths):
+            offset = frame - starts[which]
+            if 0 <= offset < len(path):
+                gap = float(np.hypot(path[offset][0] - place[0], path[offset][1] - place[1]))
+                if gap < far:
+                    best, far = which, gap
+        return best, far
+
+    called = [track for track in tracks if track.parent is not None]
+    agreeing = 0
+    for track in called:
+        assert track.parent is not None
+        which, far = nearest(track.first_frame, (track.rows[0], track.columns[0]))
+        if far > 12 or which not in {daughter for _, _, daughter in planted}:
+            continue
+        parent_disc = next(disc for _, disc, daughter in planted if daughter == which)
+        family = {daughter for _, disc, daughter in planted if disc == parent_disc} | {parent_disc}
+        other = by_id[track.parent]
+        offset = track.first_frame - other.first_frame
+        if not 0 <= offset < other.length:
+            continue
+        beside, gap = nearest(track.first_frame, (other.rows[offset], other.columns[offset]))
+        if gap <= 12 and beside in family:
+            agreeing += 1
+    joins = sum(1 for track in tracks if track.merged_into is not None)
+    return len(planted) // 2, len(called), agreeing, joins
+
+
+def test_a_division_is_followed_from_the_object_it_came_out_of() -> None:
+    """Every planted division comes back, and its daughter is joined to the right track."""
+    planted = called = agreeing = 0
+    for seed in range(4):
+        events, calls, agreed, _ = _divided(seed, 2)
+        planted += events
+        called += calls
+        agreeing += agreed
+
+    assert planted == 8
+    # Every one found, and every call that matched a planted daughter named the right parent.
+    assert agreeing >= planted
+    # Some extra calls are expected: an object lost for a frame and found beside its neighbour
+    # looks the same. They should stay a minority.
+    assert called <= planted * 1.5
+
+
+def test_nothing_is_called_a_division_where_nothing_divides() -> None:
+    called = sum(_divided(seed, 0)[1] for seed in range(4))
+
+    assert called <= 1
+
+
+def test_divisions_are_not_followed_unless_they_are_asked_for() -> None:
+    """The default is the old behaviour: a daughter is simply a new track."""
+    _, called, _, joins = _divided(0, 2, follow=False)
+
+    assert called == 0
+    assert joins == 0
+
+
+def test_the_engine_reports_which_track_an_object_came_out_of(tmp_path: Path) -> None:
+    data = generate_images(
+        SyntheticImageConfig(
+            images=2,
+            size=384,
+            objects=6,
+            extra_objects=0,
+            radius=10.0,
+            radius_spread=0.5,
+            frames=12,
+            step=3.0,
+            wander=0.3,
+            divide_at_frame=4,
+            dividing_discs=2,
+            seed=0,
+        )
+    )
+
+    parsed = run(tmp_path, data, track_objects=True, maximum_step_px=15.0, follow_divisions=True)
+
+    assert parsed.divisions_seen >= 2
+    daughters = [track for track in parsed.tracks if track.parent is not None]
+    assert daughters
+    named = {track.identifier for track in parsed.tracks}
+    for track in daughters:
+        assert track.first_frame > 0
+        assert track.parent in named
+    report = ImagingEngine().render_report(parsed.model_dump(), data.manifest, PROVENANCE)
+    assert "tracks begin where an object became two" in report
+    assert "Came out of" in report
+    # The caveat travels with the number, in the report and in the run's own warnings.
+    assert "touched and parted" in report
+    assert any("before calling it a division" in line for line in parsed.warnings)
+
+
+def test_the_engine_leaves_the_lineage_alone_unless_it_is_asked_for(tmp_path: Path) -> None:
+    data = generate_images(
+        SyntheticImageConfig(
+            images=2,
+            size=384,
+            objects=6,
+            extra_objects=0,
+            radius=10.0,
+            radius_spread=0.5,
+            frames=12,
+            step=3.0,
+            wander=0.3,
+            divide_at_frame=4,
+            dividing_discs=2,
+            seed=0,
+        )
+    )
+
+    parsed = run(tmp_path, data, track_objects=True, maximum_step_px=15.0)
+
+    assert parsed.divisions_seen == 0
+    assert parsed.joins_seen == 0
+    assert all(track.parent is None for track in parsed.tracks)
+    report = ImagingEngine().render_report(parsed.model_dump(), data.manifest, PROVENANCE)
+    assert "Came out of" not in report
+    assert any("are not followed through it" in line for line in parsed.methods)

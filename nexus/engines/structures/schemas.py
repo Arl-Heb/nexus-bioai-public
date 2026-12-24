@@ -42,9 +42,11 @@ class StructureConfig(EngineConfig):
     find_circular_permutations: bool = Field(
         default=False,
         description=(
-            "For pairs the ordinary alignment does not call the same fold, also try cutting the "
-            "second chain and reading it from there, which is how a fold whose pieces come in "
-            "another order can be matched. Costs seconds a pair"
+            "Also try cutting the second chain and reading it from there, which is how a fold "
+            "whose pieces come in another order can be matched. Tried where the ordinary "
+            "alignment does not call the pair the same fold, and where it does but left a "
+            "tenth of the shorter chain unmatched, since a permutation still matches most of "
+            "the way. Costs seconds a pair"
         ),
     )
     permutation_length_limit: int = Field(
@@ -56,7 +58,7 @@ class StructureConfig(EngineConfig):
 
 
 class StatedElement(BaseModel):
-    """A helix the file states but its coordinates don't show."""
+    """An element the file states but its coordinates don't bear out."""
 
     element: str
     first_residue: int
@@ -90,6 +92,14 @@ class ChainDescription(BaseModel):
     unconfirmed_helices: list[StatedElement] = Field(
         default_factory=list,
         description="Helices the file states that its own coordinates do not show",
+    )
+    unpaired_strands: list[StatedElement] = Field(
+        default_factory=list,
+        description=(
+            "Strands the file states that pair with no other strand of this chain. A strand "
+            "often pairs with one in another chain, which is not read here, so this names "
+            "something to look at rather than a fault"
+        ),
     )
 
 

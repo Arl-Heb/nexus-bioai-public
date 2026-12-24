@@ -132,6 +132,9 @@ class EntityAppearance(BaseModel):
     run_kind: str
     role: str
     label: str
+    matched_on: str
+    """What that end rests on, which need not be what this end rests on: a probe-level run
+    meets a gene-level one through the platform's annotation."""
 
 
 class EntityLinkRead(BaseModel):
@@ -142,9 +145,9 @@ class EntityLinkRead(BaseModel):
     label: str
     role: str
     matched_on: str
-    """What a link rests on. Identifiers are matched as the data carries them, so a probe set
-    and a gene symbol for one gene do not link: saying they did would need an annotation the
-    run does not have."""
+    """What this entry rests on. Identifiers are matched as the data carries them; a probe and
+    a gene symbol meet only where the dataset carried its platform's annotation, and such an
+    entry says so."""
     appears_in: list[EntityAppearance]
 
 

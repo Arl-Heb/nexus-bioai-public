@@ -433,3 +433,35 @@ def test_a_dicom_with_writing_in_its_pixels_is_refused_whatever_its_header_says(
     # The same image without the overlay passes.
     clean, paths = dataset_of(tmp_path, ["b.dcm"], pixels=plane, BurnedInAnnotation="NO")
     assert check_images(clean, paths).data is not None
+
+
+def test_an_identifier_is_found_whatever_type_it_is_stored_as(tmp_path: Path) -> None:
+    """A name can arrive as bytes or as several values, and either would slip past a check that
+    only looked at text."""
+    as_bytes = read_dicom(written(tmp_path, PatientID=b"1234567"), "image.dcm")
+    assert [issue[0] for issue in as_bytes.errors] == ["not_de_identified"]
+    several = read_dicom(written(tmp_path, OperatorsName=["Smith^Pat", "Jones^Sam"]), "image.dcm")
+    assert [issue[0] for issue in several.errors] == ["not_de_identified"]
+    # Emptied, it is not a refusal: an element can be present and carry nothing.
+    emptied = read_dicom(written(tmp_path, PatientID=b"   "), "image.dcm")
+    assert emptied.errors == []
+
+
+def test_a_negative_rescale_slope_is_read_rather_than_refused(tmp_path: Path) -> None:
+    """It turns the stored range back to front. The file is unusual but not wrong."""
+    read = read_dicom(
+        written(tmp_path, RescaleSlope=-1, WindowCenter=None, WindowWidth=None), "image.dcm"
+    )
+    assert [issue[0] for issue in read.errors] == []
+    assert read.image is not None
+    assert read.image.window == (-65535.0, 0.0)
+    # Still monotone in the stored value: the discs are brighter than the background.
+    assert read.image.pixels.max() > read.image.pixels.min()
+
+
+def test_a_rescale_slope_of_zero_is_refused_rather_than_read_as_one(tmp_path: Path) -> None:
+    """It maps every value to the intercept. Reading it as 1 would be a guess."""
+    read = read_dicom(written(tmp_path, RescaleSlope=0), "image.dcm")
+    assert [issue[0] for issue in read.errors] == ["unreadable_image"]
+    assert "rescale slope of 0" in read.errors[0][1]
+    assert read.image is None

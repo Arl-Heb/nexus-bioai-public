@@ -32,6 +32,7 @@ def record(
     doi: str = "",
     journal: str = "A Journal",
     full_names: tuple[str, ...] = (),
+    orcids: tuple[str, ...] = (),
 ) -> LiteratureRecord:
     return LiteratureRecord(
         record_id=identifier,
@@ -41,6 +42,7 @@ def record(
         journal=journal,
         authors=authors,
         author_full_names=full_names,
+        author_orcids=orcids,
         doi=doi,
         abstract=abstract,
     )
@@ -145,6 +147,45 @@ def test_full_names_tell_apart_people_who_share_initials() -> None:
     ]
     assert coauthor_groups(records, 2) == []
     assert records[0].people == ("Wang, Yan", "Zhang, Li")
+
+
+def test_an_orcid_separates_two_people_of_one_name_and_joins_one_spelled_two_ways() -> None:
+    """The case names cannot do either way round."""
+    shared = ("Wang, Yan", "Zhang, Li")
+    namesakes = [
+        record("1", 2020, "One", full_names=shared, orcids=("0000-0002-1825-0097", "")),
+        record("2", 2020, "Two", full_names=shared, orcids=("0000-0002-1825-0098", "")),
+    ]
+    # One shared name is not enough to join them, and the Wangs are now two people.
+    assert coauthor_groups(namesakes, 2) == []
+    assert namesakes[0].people == ("orcid:0000-0002-1825-0097", "Zhang, Li")
+
+    one_person = [
+        record(
+            "1",
+            2020,
+            "One",
+            full_names=("Wang, Yan", "Able, A"),
+            orcids=("0000-0002-1825-0097", ""),
+        ),
+        record(
+            "2",
+            2020,
+            "Two",
+            full_names=("Wang, Y-Y", "Able, A"),
+            orcids=("0000-0002-1825-0097", ""),
+        ),
+    ]
+    assert [size for size, _ in coauthor_groups(one_person, 2)] == [2]
+
+
+def test_an_author_slot_without_an_orcid_still_matches_by_name() -> None:
+    records = [
+        record("1", 2020, "One", full_names=("Able, Alice", "Baker, Ben"), orcids=("", "")),
+        record("2", 2020, "Two", full_names=("Able, Alice", "Baker, Ben")),
+    ]
+    assert [size for size, _ in coauthor_groups(records, 2)] == [2]
+    assert records[0].people == ("Able, Alice", "Baker, Ben")
 
 
 def corpus() -> list[dict[str, str | int]]:
@@ -355,3 +396,33 @@ def test_a_corpus_with_no_indexing_says_nothing_about_subjects(tmp_path: Path) -
     assert parsed.indexed_records == 0
     assert parsed.subjects == []
     assert not any("indexing" in warning for warning in parsed.warnings)
+
+
+def test_the_report_says_how_much_of_the_corpus_an_orcid_covers(tmp_path: Path) -> None:
+    import pandas as pd
+
+    rows = corpus()
+    for index, row in enumerate(rows[:3]):
+        row["author_orcids"] = "0000-0002-1825-0097; " if index < 2 else "0000-0002-1825-0098; "
+    path = tmp_path / "x.csv"
+    pd.DataFrame(rows).to_csv(path, index=False, lineterminator="\n")
+    output = LiteratureEngine().run(
+        LiteratureConfig(), EngineInputs(manifest(), {"x.csv": path}, n_jobs=1)
+    )
+    result = LiteratureResult.model_validate(output.result.model_dump())
+    assert any(
+        "3 of 10 records carry at least one ORCID, covering 3 of" in warning
+        for warning in result.warnings
+    )
+    report = LiteratureEngine().render_report(
+        output.result.model_dump(),
+        manifest(),
+        {
+            "run_id": "11111111-1111-4111-8111-111111111111",
+            "dataset": {"version": 1, "files": [{"name": "x.csv", "sha256": "a" * 64}]},
+            "code": {"version": "0.1.0", "git_commit": None, "uncommitted_changes": False},
+            "environment": {"python": "3.12.3", "platform": "linux", "packages": {}},
+            "config": {},
+        },
+    )
+    assert "carry at least one ORCID" in report

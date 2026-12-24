@@ -4,6 +4,7 @@ import argparse
 import json
 import shutil
 import sys
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
@@ -60,10 +61,15 @@ from nexus.datasets.synthetic_proteins import (
 )
 from nexus.datasets.synthetic_structures import SyntheticStructureConfig, generate_structures
 from nexus.engines.imaging.calibration import measure_bleed
-from nexus.engines.imaging.tiling import measure_in_tiles, memory_mapped_reader
+from nexus.engines.imaging.tiling import (
+    measure_in_tiles,
+    memory_mapped_reader,
+    page_reader,
+)
 from nexus.entities.service import index_everything
 from nexus.experiments.models import AnalysisRun
 from nexus.experiments.service import get_run, submit_run
+from nexus.experiments.studies import gather_study, study_archive
 from nexus.experiments.worker import Worker
 from nexus.figures import figures_for, renderer_available
 from nexus.figures.export import to_svg
@@ -269,26 +275,37 @@ def _measure_bleed(_: Settings, arguments: argparse.Namespace) -> None:
 def _measure_large_image(_: Settings, arguments: argparse.Namespace) -> None:
     """Tile by tile."""
     path = Path(arguments.image)
-    read, shape, read_channels = memory_mapped_reader(
-        path, scale=float(arguments.full_scale), segment_on=arguments.segment_on
-    )
-    measurement = measure_in_tiles(
-        read,
-        shape,
-        read_channels=read_channels,
-        tile=arguments.tile,
-        margin=arguments.margin,
-        smoothing=arguments.smoothing,
-        minimum_pixels=arguments.minimum_pixels,
-        split_touching=not arguments.keep_touching_together,
-        flatten_radius=arguments.flatten_radius,
-        limit=arguments.limit,
-    )
+    with ExitStack() as open_file:
+        try:
+            read, shape, read_channels = memory_mapped_reader(
+                path, scale=float(arguments.full_scale), segment_on=arguments.segment_on
+            )
+            how = "memory-mapped"
+        except ValueError:
+            # Tiled, compressed or pyramidal: decode only the tiles each rectangle covers.
+            read, shape, read_channels = open_file.enter_context(
+                page_reader(
+                    path, scale=float(arguments.full_scale), segment_on=arguments.segment_on
+                )
+            )
+            how = "read through the file's own tiles"
+        measurement = measure_in_tiles(
+            read,
+            shape,
+            read_channels=read_channels,
+            tile=arguments.tile,
+            margin=arguments.margin,
+            smoothing=arguments.smoothing,
+            minimum_pixels=arguments.minimum_pixels,
+            split_touching=not arguments.keep_touching_together,
+            flatten_radius=arguments.flatten_radius,
+            limit=arguments.limit,
+        )
     quality = measurement.quality
     rows, columns = measurement.shape
     print(
-        f"{path.name}: {rows} x {columns} pixels read in {measurement.tiles} tiles of "
-        f"{arguments.tile} with a {measurement.margin} pixel margin"
+        f"{path.name}: {rows} x {columns} pixels, {how}, measured in {measurement.tiles} "
+        f"tiles of {arguments.tile} with a {measurement.margin} pixel margin"
     )
     print(
         f"  threshold {measurement.threshold:.6f} (Otsu, over every pixel of the image), "
@@ -297,11 +314,18 @@ def _measure_large_image(_: Settings, arguments: argparse.Namespace) -> None:
         f"saturated {quality.saturated_fraction * 100:.3f}%"
     )
     print(f"  {measurement.objects_found} objects found")
+    if measurement.objects_measured_after_growing:
+        print(
+            f"  note: {measurement.objects_measured_after_growing} objects were wider than the "
+            "margin and were read again in a window grown around each of them, under the same "
+            "threshold. Where objects touch, a wider window can divide a crowd somewhere else, "
+            "so a wide --margin is still the better way to measure them."
+        )
     if measurement.objects_wider_than_the_margin:
         print(
-            f"  note: {measurement.objects_wider_than_the_margin} objects reach the edge of "
-            "the tile they were measured in, so they are wider than the margin and were left "
-            "out. Run again with a wider --margin to measure them."
+            f"  note: {measurement.objects_wider_than_the_margin} objects are still cut off "
+            "after that, either too big to read in one window or divided differently in it, so "
+            "they were left out. Run again with a wider --margin to measure them."
         )
     if measurement.objects_found > len(measurement.objects):
         print(f"  note: the table holds the largest {len(measurement.objects)} of them (--limit)")
@@ -338,6 +362,35 @@ def _index_entities(settings: Settings, arguments: argparse.Namespace) -> None:
             session, project_id=UUID(arguments.project_id) if arguments.project_id else None
         )
     print(f"Indexed {entities} named things from {runs} finished runs")
+
+
+def _study(settings: Settings, arguments: argparse.Namespace) -> None:
+    """Several finished runs written up as one document, from the terminal."""
+    engine = create_database_engine(settings)
+    store = LocalObjectStore(settings.object_storage_path)
+    run_ids = [UUID(item) for item in arguments.run_id]
+    with create_session_factory(engine)() as session:
+        document, packed, figures = gather_study(
+            session,
+            run_ids,
+            read_report=lambda run: (
+                store.verified_path(run.report_key).read_bytes().decode()
+                if run.report_key
+                else None
+            ),
+            title=arguments.title,
+        )
+    # Let go of the connection, or the interpreter closes it on the way out and complains.
+    engine.dispose()
+    output = Path(arguments.output)
+    if output.suffix == ".zip":
+        output.write_bytes(
+            study_archive(document, packed, figures, pictures=not arguments.no_pictures)
+        )
+        print(f"Wrote {output} with {len(figures)} figures from {len(run_ids)} runs")
+        return
+    output.write_text(document, encoding="utf-8")
+    print(f"Wrote {output} from {len(run_ids)} runs")
 
 
 def _fetch_pdb(_: Settings, arguments: argparse.Namespace) -> None:
@@ -378,11 +431,19 @@ def _synth_images(_: Settings, arguments: argparse.Namespace) -> None:
 
 def _synth_structures(_: Settings, arguments: argparse.Namespace) -> None:
     config = SyntheticStructureConfig(
-        dataset_id=arguments.dataset_id, families=arguments.families, members=arguments.members
+        dataset_id=arguments.dataset_id,
+        families=arguments.families,
+        members=arguments.members,
+        permuted_members=arguments.permuted_members,
     )
     structures = generate_structures(config)
     structures.write(arguments.output)
     print(f"Wrote {len(structures.documents)} structures to {arguments.output}")
+    if structures.permutation_cuts:
+        print(
+            f"{len(structures.permutation_cuts)} of them are circular permutations of their "
+            "family's fold; known_permutations.json says where each chain was joined"
+        )
 
 
 def _write_figures(kind: str, result: dict[str, Any], directory: Path, name: str) -> int:
@@ -748,6 +809,12 @@ def _parser() -> argparse.ArgumentParser:
     structures.add_argument("--dataset-id", default="synthetic-structures")
     structures.add_argument("--families", type=int, default=3)
     structures.add_argument("--members", type=int, default=2)
+    structures.add_argument(
+        "--permuted-members",
+        type=int,
+        default=0,
+        help="extra members per family whose chain visits the same fold in another order",
+    )
     structures.set_defaults(handler=_synth_structures)
 
     compounds = commands.add_parser("synth-compounds", help="write synthetic compound series")
@@ -853,6 +920,17 @@ def _parser() -> argparse.ArgumentParser:
     )
     index.add_argument("--project-id", help="only the runs of this project")
     index.set_defaults(handler=_index_entities)
+
+    study = commands.add_parser(
+        "study", help="write several finished runs up as one document or archive"
+    )
+    study.add_argument("run_id", nargs="+", help="the runs to write up, in the order to read them")
+    study.add_argument("output", type=Path, help="a .md file, or a .zip for the figures as well")
+    study.add_argument("--title", default="NEXUS BioAI study")
+    study.add_argument(
+        "--no-pictures", action="store_true", help="leave the drawn figures out of a zip"
+    )
+    study.set_defaults(handler=_study)
 
     pdb = commands.add_parser("fetch-pdb", help="download structure entries from the PDB archive")
     pdb.add_argument("entries", nargs="+", help="PDB identifiers, such as 1CRN 2HHB")

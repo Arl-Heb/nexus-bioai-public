@@ -159,6 +159,38 @@ ordinary run at these settings:
   cost in `docs/ARCHITECTURE_DECISIONS.md` (166, 179, 187, 189), and the break search now has
   a free alternative for screening (190).
 
+## 2026-12-24, later: after the lineage tracker
+
+Every engine timed again on the same machine, after decisions 192 to 205. Nothing regressed,
+and the two numbers that moved are machine load rather than work: image_morphometry 6.0 to 7.2
+seconds and literature_profile 14.4 to 10.7, both of which have swung by that much between
+passes before.
+
+| Engine | Size | Seconds | Peak MiB |
+| --- | --- | --- | --- |
+| biomarker_discovery | 400 subjects x 20,000 features | 22.1 | 314 |
+| biomarker_discovery | 200 subjects x 5,000 features | 5.7 | 46 |
+| biomarker_discovery | 120 subjects x 500 features | 3.1 | 16 |
+| compound_profile | 180 compounds | 0.8 | 26 |
+| image_morphometry | 20 images of 1024x1024, 1,304 objects | 7.2 | 37 |
+| literature_profile | 20,000 records | 10.7 | 67 |
+| microbiome_profile | 300 samples x 2,000 taxa | 1.3 | 34 |
+| protein_sequence_analysis | 100 sequences, 4,950 pairs | 0.9 | 3 |
+| protein_structure_comparison | 20 structures | 6.2 | 2 |
+
+What this round added, and what each costs:
+
+- `follow_divisions` (decision 204) scans the objects the one-to-one pairing left over against
+  the ones it matched, so it is quadratic in the objects in a frame where the plain linking is
+  the Hungarian solve. Measured on 20 frames of about 40 objects: 2.2 milliseconds without it
+  and 9.4 with. Four times the linking and a thousandth of the segmentation that feeds it.
+- The clustered feature screen (decision 193) is one pass like the plain screen, not a fit per
+  feature: 0.34 seconds against 0.24 on 20,000 features by 400 samples.
+- The sandwich interval for a competing-risks fit (decision 192) is 0.05 seconds where the
+  bootstrap it replaces is 5 to 7.
+- The analytic break p-value (decision 190, checked in the tail by 203) costs nothing at all
+  where pricing the search by simulation costs the whole search again in 199 cohorts.
+
 ## What bounds each engine
 
 Every engine refuses work that would not finish, rather than starting it:
@@ -179,6 +211,32 @@ Every engine refuses work that would not finish, rather than starting it:
 - Compounds: `max_pairs` caps the similarity step, the only quadratic part.
 - Imaging: pixels per image and pixels per dataset, and `max_objects_per_image`.
 - Literature: 100,000 records per table, and terms are counted once per record in a single pass.
+
+## Fifth pass, 2026-12-24
+
+| Engine | Size | Seconds | Peak MiB |
+| --- | --- | --- | --- |
+| biomarker_discovery | 400 x 20,000 | 28.8 | 312 |
+| biomarker_discovery | 200 x 5,000 | 8.5 | 46 |
+| biomarker_discovery | 120 x 500 | 3.5 | 15 |
+| compound_profile | 180 compounds | 1.0 | 26 |
+| image_morphometry | 20 x 1024 x 1024 | 7.3 | 40 |
+| literature_profile | 20,000 records | 9.1 | 66 |
+| microbiome_profile | 300 x 2,000 | 1.2 | 33 |
+| protein_sequence_analysis | 100 sequences | 1.0 | 3 |
+| protein_structure_comparison | 20 structures | 6.6 | 2 |
+
+Nothing in this round changed any of these paths, and the numbers say the same. The one that looks
+like a regression, biomarkers at 200 x 5,000 reading 8.5 against the fourth pass's 5.7, is the
+machine: the same case run three times in a row on the same commit gave 7.8, 6.0 and 5.6 seconds.
+**A single timing of one case is worth about plus or minus two seconds here, and the first case of a
+batch is the slowest.** Read a pass for the shape of the costs, not for a change of a few tenths,
+and repeat a case before believing it moved.
+
+The two engine changes of this round are both off by default and cost nothing where they are not
+asked for: the exhaustive separation pairing (decision 213) and the wider gate on the circular
+permutation search (decision 214). Asked for, the permutation search costs 0.25 s a pair at 70
+residues and 2.6 s at 400, against 0.01 s and 0.22 s for an ordered alignment alone.
 
 ## What is still slow, and why it is left alone
 

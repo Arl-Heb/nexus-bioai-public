@@ -366,3 +366,70 @@ def test_the_written_table_can_be_validated(tmp_path: object) -> None:
     assert check.errors == []
     assert check.data is not None
     assert [record.record_id for record in check.data] == ["9000001", "9000002"]
+
+
+ORCID_ARTICLES = """<?xml version="1.0"?>
+<PubmedArticleSet>
+  <PubmedArticle><MedlineCitation>
+    <PMID Version="1">9000011</PMID>
+    <Article>
+      <Journal><JournalIssue><PubDate><Year>2024</Year></PubDate></JournalIssue></Journal>
+      <ArticleTitle>A title</ArticleTitle>
+      <AuthorList>
+        <Author>
+          <LastName>Able</LastName><ForeName>Alice</ForeName><Initials>A</Initials>
+          <Identifier Source="ORCID">https://orcid.org/0000-0002-1825-0097</Identifier>
+        </Author>
+        <Author>
+          <LastName>Baker</LastName><ForeName>Ben</ForeName><Initials>B</Initials>
+          <Identifier Source="ORCID">0000000218250098</Identifier>
+        </Author>
+        <Author><LastName>Clark</LastName><ForeName>Cara</ForeName><Initials>C</Initials></Author>
+        <Author>
+          <LastName>Dunn</LastName><ForeName>Dee</ForeName><Initials>D</Initials>
+          <Identifier Source="ResearcherID">H-1234-2011</Identifier>
+          <Identifier Source="ORCID">not an orcid</Identifier>
+        </Author>
+      </AuthorList>
+    </Article>
+  </MedlineCitation></PubmedArticle>
+</PubmedArticleSet>"""
+
+
+def test_an_orcid_is_read_however_the_record_writes_it() -> None:
+    seen: list[httpx.Request] = []
+    with service(seen, search={"esearchresult": {"count": "1", "idlist": ["9000011"]}},
+                 xml=ORCID_ARTICLES) as client:  # fmt: skip
+        table = fetch(PubMedQuery(term="example query"), client).table
+    # A URL and a run of sixteen digits both become the canonical form; an id that is not one,
+    # and an identifier from another registry, leave the author with none.
+    assert table.iloc[0]["author_orcids"] == "0000-0002-1825-0097; 0000-0002-1825-0098; ; "
+    assert table.iloc[0]["author_full_names"] == "Able, Alice; Baker, Ben; Clark, Cara; Dunn, Dee"
+
+
+def test_a_corpus_where_nobody_gave_an_orcid_has_an_empty_column() -> None:
+    """Rather than a row of separators standing in for four people who gave nothing."""
+    seen: list[httpx.Request] = []
+    with service(seen) as client:
+        table = fetch(PubMedQuery(term="example query"), client).table
+    assert list(table["author_orcids"]) == ["", ""]
+
+
+BOOK_WITHOUT_AN_ARTICLE = """<?xml version="1.0"?>
+<PubmedArticleSet>
+  <PubmedBookArticle><BookDocument>
+    <PMID Version="1">9000012</PMID>
+    <Book><BookTitle>A Book</BookTitle><PubDate><Year>2022</Year></PubDate></Book>
+  </BookDocument></PubmedBookArticle>
+</PubmedArticleSet>"""
+
+
+def test_a_book_record_fills_every_column_rather_than_leaving_cells_out() -> None:
+    """A book goes through another branch of the parser. Were it to leave a key out, pandas would
+    write that cell to the dataset file as the text 'nan'."""
+    seen: list[httpx.Request] = []
+    with service(seen, search={"esearchresult": {"count": "1", "idlist": ["9000012"]}},
+                 xml=BOOK_WITHOUT_AN_ARTICLE) as client:  # fmt: skip
+        table = fetch(PubMedQuery(term="example query"), client).table
+    assert "nan" not in set(table.iloc[0].astype(str))
+    assert table.iloc[0]["authors"] == ""

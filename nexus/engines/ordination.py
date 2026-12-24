@@ -22,6 +22,10 @@ def principal_coordinates(distances: Floats, axes: int) -> tuple[Floats, Floats,
 
     Returns coordinates, the share of positive eigenvalues per axis, and the share that is negative.
     A big negative share means the flat picture is losing something.
+
+    Nothing is added to the distances first. Lingoes' and Cailliez' constants, which make a
+    dissimilarity Euclidean so every axis comes out real, were built and measured against this;
+    decision 206 says what they did, which on Bray-Curtis was nothing to the picture.
     """
     squared = distances**2
     samples = len(squared)

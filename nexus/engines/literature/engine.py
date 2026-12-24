@@ -60,10 +60,12 @@ LIMITATIONS = [
     "paper reporting that a treatment does not work counts towards that treatment's term.",
     "A term that rises between two halves of a corpus says what people wrote about, not what is "
     "true. Attention and evidence are not the same thing.",
-    "Authors are matched by exact name. Two spellings are two people, and two people with one name "
-    "are counted as one author. Co-authorship groups join records rather than names, so it takes "
-    "several shared names, not one, to join two teams by mistake; that still happens with common "
-    "names, and more often when the records give initials instead of full names.",
+    "Authors are matched by their ORCID where the record gives one and by exact name otherwise. "
+    "Without an ORCID, two spellings are two people and two people with one name are counted as "
+    "one author. Co-authorship groups join records rather than names, so it takes several shared "
+    "names, not one, to join two teams by mistake; that still happens with common names, and more "
+    "often when the records give initials instead of full names. Only a small share of PubMed "
+    "authors carry an ORCID, so most of a corpus still rests on names.",
     "Nothing here is a literature review. A review reads the papers.",
 ]
 
@@ -238,6 +240,18 @@ class LiteratureEngine:
                 f"{initials_only} records give authors by initials only, so different people with "
                 "the same surname and initials are counted as one. Fetching the corpus again with "
                 "`nexus fetch-pubmed` adds full names."
+            )
+        with_orcid = sum(1 for record in records if any(record.author_orcids))
+        if with_orcid:
+            named_people = sum(len(record.people) for record in records)
+            identified = sum(
+                1 for record in records for handle in record.people if handle.startswith("orcid:")
+            )
+            warnings.append(
+                f"{with_orcid} of {len(records)} records carry at least one ORCID, covering "
+                f"{identified} of {named_people} author slots. Those authors are told apart by "
+                "their ORCID, which survives a change of name and a shared one; the rest are still "
+                "matched by name."
             )
         if groups and groups[0][0] >= max(_MERGED_RECORDS, _MERGED_SHARE * len(records)):
             warnings.append(

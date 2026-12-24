@@ -148,7 +148,10 @@ def _window(
         "The file states no window, so intensities are mapped over the whole stored range. "
         "Contrast in the report will look flat where the image uses a small part of it.",
     )
-    return low * slope + intercept, high * slope + intercept
+    # A negative slope turns the stored range back to front, so the two are ordered here; the
+    # mapping stays monotone in the value, which is what the measurement needs.
+    mapped = (low * slope + intercept, high * slope + intercept)
+    return min(mapped), max(mapped)
 
 
 def read_dicom(content: bytes, name: str) -> DicomRead:
@@ -178,7 +181,13 @@ def read_dicom(content: bytes, name: str) -> DicomRead:
     if read.errors:
         return read
     values = np.asarray(apply_modality_lut(stored, dataset), dtype=float)
-    slope = float(dataset.get("RescaleSlope", 1) or 1)
+    stated_slope = dataset.get("RescaleSlope", None)
+    slope = float(stated_slope) if stated_slope not in (None, "") else 1.0
+    if slope == 0.0:
+        # An absent slope is 1; a slope of 0 is a statement, and it maps every value to the
+        # intercept. Reading it as 1 instead would be a guess about what the writer meant.
+        read.error("unreadable_image", f"{name}: the file states a rescale slope of 0")
+        return read
     intercept = float(dataset.get("RescaleIntercept", 0) or 0)
     low, high = _window(dataset, slope, intercept, read)
     if high <= low:

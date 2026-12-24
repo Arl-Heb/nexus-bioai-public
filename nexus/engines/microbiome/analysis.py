@@ -335,11 +335,18 @@ def paired(first: pd.DataFrame, second: pd.DataFrame) -> pd.DataFrame:
     return table
 
 
-def repeated_measures(frames: Sequence[pd.DataFrame]) -> pd.DataFrame:
+def repeated_measures(
+    frames: Sequence[pd.DataFrame], *, order: Sequence[int] | None = None
+) -> pd.DataFrame:
     """Repeated-measures F per taxon, for three or more conditions on the same subjects.
 
     Greenhouse-Geisser corrected, because taxa rarely satisfy sphericity. The effect size is partial
     eta squared, which isn't comparable with the plain one from `one_way`.
+
+    `order` gives the positions of the frames in the order the conditions were measured, which
+    lets the difference be split into a trend along that order and whatever is left of it. A
+    drift with time and a difference between treatments look identical without that split, and
+    the caller has to say what the order is because nothing in the counts carries it.
     """
     if len(frames) < 3:
         raise ValueError("repeated_measures needs at least three conditions")
@@ -381,10 +388,64 @@ def repeated_measures(frames: Sequence[pd.DataFrame]) -> pd.DataFrame:
         },
         index=columns,
     )
+    if order is not None:
+        if sorted(order) != list(range(conditions)):
+            raise ValueError("the order has to name every condition exactly once")
+        table = table.join(
+            _trend_terms(values[:, list(order), :], between, error, error_degrees, epsilon, columns)
+        )
     tested = table["p_value"].notna()
     table["q_value"] = np.nan
     table.loc[tested, "q_value"] = stats.false_discovery_control(table.loc[tested, "p_value"])
     return table
+
+
+def _trend_terms(
+    values: NDArray[np.float64],
+    between: NDArray[np.float64],
+    error: NDArray[np.float64],
+    error_degrees: int,
+    epsilon: NDArray[np.float64],
+    columns: pd.Index,
+) -> pd.DataFrame:
+    """A straight line along the conditions, and the difference that is not that line.
+
+    The trend is a contrast, so each subject contributes one number and the test is a one-sample
+    t on those. That needs no sphericity correction: a single contrast has one variance and
+    nothing to be unequal with. What is left of the difference is tested the corrected way, on
+    the same error term as the whole comparison.
+    """
+    subjects, conditions = values.shape[0], values.shape[1]
+    scores = np.arange(conditions, dtype=float)
+    scores -= scores.mean()
+    per_subject = np.einsum("i,sit->st", scores, values)
+    spread = per_subject.std(axis=0, ddof=1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        trend = per_subject.mean(axis=0) / (spread / np.sqrt(subjects))
+    trend_p = np.where(spread > 0, 2.0 * stats.t.sf(np.abs(trend), subjects - 1), np.nan)
+    # The straight line's share of the difference between the conditions.
+    trend_sum_of_squares = subjects * per_subject.mean(axis=0) ** 2 / (scores**2).sum()
+    left = np.clip(between - trend_sum_of_squares, 0.0, None)
+    remaining_degrees = conditions - 2
+    with np.errstate(divide="ignore", invalid="ignore"):
+        beyond = (left / remaining_degrees) / (error / error_degrees)
+    beyond_p = np.where(
+        error > 0,
+        stats.f.sf(beyond, epsilon * remaining_degrees, epsilon * error_degrees),
+        np.nan,
+    )
+    return pd.DataFrame(
+        {
+            "trend_statistic": np.where(spread > 0, trend, np.nan),
+            "trend_p_value": trend_p,
+            "trend_fraction": np.where(
+                between > 0, np.clip(trend_sum_of_squares / between, 0.0, 1.0), np.nan
+            ),
+            "beyond_trend_statistic": np.where(error > 0, beyond, np.nan),
+            "beyond_trend_p_value": beyond_p,
+        },
+        index=columns,
+    )
 
 
 def _sphericity(values: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -469,9 +530,10 @@ def log_counts(counts: pd.DataFrame) -> pd.DataFrame:
 def bias_corrected(first: pd.DataFrame, second: pd.DataFrame) -> tuple[pd.DataFrame, float]:
     """Compare log counts after removing the difference in sampling fraction, as in ANCOM-BC.
 
-    The shift is the median of the per-taxon differences (the paper fits a mixture), so it assumes
-    most taxa didn't change. If most did, this is worse than no correction. Returns the table and
-    the shift in log2 units.
+    The shift is the median of the per-taxon differences, so it assumes most taxa didn't change.
+    If most did, this is worse than no correction. The paper's own three-normal mixture was built
+    and measured against this median and is not here; decision 201 says what it did. Returns the
+    table and the shift in log2 units.
     """
     first_logs, second_logs = log_counts(first), log_counts(second)
     table = welch(first_logs, second_logs)
@@ -565,6 +627,42 @@ def _separation(first: Floats, second: Floats, generator: np.random.Generator) -
     return separation
 
 
+EXHAUSTIVE_PAIRS = 2_500
+"""Most cross-group pairs the exhaustive separation will take on, per draw.
+
+Fifty samples a group. The work is every pair times every taxon times every draw, so this is
+where it stops being seconds; above it the engine says so and samples pairs instead.
+"""
+
+
+def _separation_all_pairs(first: Floats, second: Floats) -> Floats:
+    """The same ratio as `_separation`, over every cross-group pair instead of a sample of them.
+
+    The pairing then adds nothing of its own, so what is left of the spread across the draws is
+    the drawn composition alone. Taxa are taken in blocks because the pairs are a square.
+    """
+    if len(first) < 2 or len(second) < 2:
+        return np.full(first.shape[1], np.nan)
+    first_middle = np.median(first, axis=0)
+    second_middle = np.median(second, axis=0)
+    block = max(1, 2_000_000 // max(len(first) * len(second), 1))
+    found = np.empty(first.shape[1])
+    for start in range(0, first.shape[1], block):
+        stop = min(start + block, first.shape[1])
+        left, right = first[:, start:stop], second[:, start:stop]
+        between = right[:, None, :] - left[None, :, :]
+        within = np.maximum(
+            np.abs(left - first_middle[start:stop])[None, :, :],
+            np.abs(right - second_middle[start:stop])[:, None, :],
+        )
+        with np.errstate(divide="ignore", invalid="ignore"):
+            ratios = np.where(within > 0, between / within, np.nan)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            found[start:stop] = np.nanmedian(ratios.reshape(-1, stop - start), axis=0)
+    return found
+
+
 def _percentile(values: Floats, percentile: float) -> Floats:
     """Percentile down the draws. An all-missing column stays missing."""
     with warnings.catch_warnings():
@@ -581,13 +679,20 @@ def monte_carlo_clr(
     *,
     draws: int = MONTE_CARLO_DRAWS,
     seed: int = 0,
+    pairing: str = "sampled",
 ) -> pd.DataFrame:
     """ALDEx2: draw compositions from a Dirichlet (counts + 0.5), CLR each draw, test each draw.
 
     Reports the median p and the mean q, so a taxon that only passes in some draws fails.
     `separation_low` and `separation_high` are the 5th and 95th percentiles over the draws, not a
     confidence interval.
+
+    `pairing` is how the separation pairs samples across the groups: "sampled", as ALDEx2 does
+    it, or "exhaustive", every pair, which leaves the spread across the draws holding the drawn
+    composition alone.
     """
+    if pairing not in ("sampled", "exhaustive"):
+        raise ValueError("pairing is 'sampled' or 'exhaustive'")
     taxa = list(first.columns)
     if list(second.columns) != taxa:
         raise ValueError("both groups have to hold the same taxa in the same order")
@@ -612,7 +717,11 @@ def monte_carlo_clr(
         q_values[draw] = table["q_value"].to_numpy(dtype=float)
         means[draw, 0] = table["mean_first"].to_numpy(dtype=float)
         means[draw, 1] = table["mean_second"].to_numpy(dtype=float)
-        separations[draw] = _separation(clr[:n1], clr[n1:], generator)
+        separations[draw] = (
+            _separation_all_pairs(clr[:n1], clr[n1:])
+            if pairing == "exhaustive"
+            else _separation(clr[:n1], clr[n1:], generator)
+        )
     return pd.DataFrame(
         {
             "mean_first": np.nanmedian(means[:, 0, :], axis=0),

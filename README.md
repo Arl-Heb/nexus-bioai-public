@@ -228,7 +228,8 @@ included, and two copies can be compared with a checksum. `?pictures=false` leav
 run, what the runs named in common, each run's own report inside it, and every limit any of
 them stated. Nothing is recalculated. `archive=false` answers with the Markdown alone;
 otherwise it is a zip with the study, each run's results and report, and every figure, led by a
-grid of which run named what.
+grid of which run named what. `nexus study RUN_ID... study.md` writes the same document from
+the command line, and a `.zip` output writes the archive.
 
 `GET /api/v1/runs/{id}/entities` says what a run named — genes, taxa, compounds, scaffolds,
 proteins, terms — and which other runs named the same things, with the role each had in each

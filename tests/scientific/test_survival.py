@@ -14,6 +14,7 @@ from nexus.engines.survival.analysis import (
     SEPARATION_LIMIT,
     _event_residuals,
     _partial,
+    approximate_break_p_value,
     baseline_cumulative_hazard,
     counting_process,
     cox,
@@ -1886,3 +1887,36 @@ def test_the_subdistribution_bootstrap_resamples_people_not_samples() -> None:
         assert float(drawn.upper[0] - drawn.lower[0]) == pytest.approx(
             float(sandwiched.upper[0] - sandwiched.lower[0]), rel=0.35
         )
+
+
+def test_the_approximate_break_p_value_still_errs_upward_deep_in_its_tail() -> None:
+    """Decision 190 left the far tail unchecked because no null cohort there reached it. These
+    pairs come from 13,000 null cohorts (decision 203): the statistic at which that many cohorts
+    put the simulated p, against what the formula says.
+    """
+    measured = [
+        # 10,000 cohorts of 100 people
+        (0.100, 5.238),
+        (0.050, 6.548),
+        (0.020, 8.413),
+        (0.010, 9.588),
+        (0.005, 11.101),
+        (0.002, 12.861),
+        # 3,000 cohorts of 300 people
+        (0.100, 5.129),
+        (0.050, 6.377),
+        (0.020, 8.226),
+        (0.010, 9.006),
+        (0.005, 10.020),
+        (0.002, 10.945),
+    ]
+
+    for simulated, statistic in measured:
+        approximate = approximate_break_p_value(statistic)
+        assert approximate > simulated, f"{statistic} should not read below {simulated}"
+        # And not so far above that it would be useless: within a factor of ten throughout.
+        assert approximate < simulated * 10
+
+    # It has to fall as the statistic grows, or none of the above means anything.
+    falling = [approximate_break_p_value(value) for value in (2.0, 5.0, 9.0, 13.0, 20.0)]
+    assert falling == sorted(falling, reverse=True)

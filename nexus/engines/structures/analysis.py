@@ -28,8 +28,15 @@ from nexus.engines.structures.schemas import (
 # i to i+4 is about 6.2 angstrom in a helix and 13 in a strand.
 # A permuted alignment has more freedom, so it has to win by this much.
 _PERMUTATION_GAIN = 0.1
+# A same-fold pair that is not permuted pairs up end to end; a permuted one leaves a fifth to two
+# fifths of the shorter chain out, because one piece is in the wrong place for an ordered match.
+_PERMUTATION_LEFT_OUT = 0.1
 _HELIX_SPAN = (5.0, 7.5)
 _HELIX_OFFSET = 4
+# Alpha carbons facing each other across a sheet sit about 4.8 angstrom apart, and a pairing is
+# only a pairing if several residues in a row find their partner in order.
+_SHEET_SPAN = (4.0, 6.2)
+_PAIRED_RUN = 3
 
 
 def radius_of_gyration(coordinates: NDArray[np.float64]) -> float:
@@ -99,6 +106,67 @@ def stated_helix_disagreements(
     return disagreeing
 
 
+def _in_register(
+    coordinates: NDArray[np.float64], first: tuple[int, int], second: tuple[int, int]
+) -> int:
+    """Longest run of residues of one stretch whose partner in the other follows in order.
+
+    A sheet is two strands side by side, so the test is not that some residues are close but
+    that consecutive ones pair with consecutive ones, forward or backward.
+    """
+    left = coordinates[first[0] : first[1] + 1]
+    right = coordinates[second[0] : second[1] + 1]
+    if not len(left) or not len(right):
+        return 0
+    gaps = np.linalg.norm(left[:, None, :] - right[None, :, :], axis=2)
+    nearest = gaps.argmin(axis=1)
+    close = (gaps.min(axis=1) > _SHEET_SPAN[0]) & (gaps.min(axis=1) < _SHEET_SPAN[1])
+    longest = run = 0
+    for index in range(len(left)):
+        if not close[index]:
+            run = 0
+            continue
+        step = int(nearest[index] - nearest[index - 1]) if run else 0
+        run = run + 1 if (not run or abs(step) == 1) else 1
+        longest = max(longest, run)
+    return longest
+
+
+def unpaired_strands(chain: StructureChain) -> list[StatedElement]:
+    """Strands the file states that pair with no other strand of the same chain.
+
+    A sheet is held together by its strands pairing, so a stated strand with no partner in its
+    own coordinates is worth naming. It is not by itself a wrong annotation: a strand often
+    pairs with one in another chain, and only this chain is read.
+    """
+    if chain.secondary is None:
+        return []
+    runs = _runs(chain.secondary, STRAND)
+    lone: list[StatedElement] = []
+    for index, (start, end) in enumerate(runs):
+        if end >= len(chain.coordinates):
+            break
+        best = max(
+            (
+                _in_register(chain.coordinates, (start, end), other)
+                for position, other in enumerate(runs)
+                if position != index
+            ),
+            default=0,
+        )
+        if best < _PAIRED_RUN:
+            lone.append(
+                StatedElement(
+                    element="strand",
+                    first_residue=chain.residue_numbers[start],
+                    last_residue=chain.residue_numbers[end],
+                    residues=end - start + 1,
+                    confirmed_fraction=best / max(end - start + 1, 1),
+                )
+            )
+    return lone
+
+
 def stated_fraction(chain: StructureChain, code: str) -> float | None:
     """Share of residues the file puts in helices, or strands."""
     if chain.secondary is None:
@@ -133,6 +201,7 @@ def describe(chain: StructureChain) -> ChainDescription:
         end_to_end_distance=ends,
         helix_fraction=helix_fraction(chain.coordinates),
         unconfirmed_helices=stated_helix_disagreements(chain),
+        unpaired_strands=unpaired_strands(chain),
     )
 
 
@@ -173,11 +242,14 @@ def compare(
         pairs, score = structural_alignment(
             first.coordinates, second.coordinates, extra_seeds=seeds
         )
-        # Only where the straight alignment failed: a fold whose pieces come in another order
-        # cannot be matched by an order-preserving alignment, and the search costs seconds.
+        # Either where the straight alignment failed, or where it scored well but left a chunk
+        # of the shorter chain unmatched: a fold whose pieces come in another order still
+        # matches most of the way, and the score alone then hides the permutation entirely.
+        # The search costs seconds, which is why it is not simply run on every pair.
+        left_out = 1.0 - len(pairs) / shorter
         if (
             config.find_circular_permutations
-            and score < config.min_tm_score
+            and (score < config.min_tm_score or left_out > _PERMUTATION_LEFT_OUT)
             and longer <= config.permutation_length_limit
         ):
             rotated, rotated_score, cut = permuted_alignment(first.coordinates, second.coordinates)

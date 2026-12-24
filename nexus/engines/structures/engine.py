@@ -35,6 +35,10 @@ LIMITATIONS = [
     "inspected rather than trusted.",
     "Unresolved residues are simply absent, so a model with long missing loops is compared over "
     "what remains, and the coverage is reported for that reason.",
+    "Strand pairing is judged inside one chain and from alpha carbons alone: residues facing "
+    "each other across a sheet, several in a row and in order. A strand pairing with one in "
+    "another chain reads as unpaired here, and the rule was measured on generated chains, not "
+    "on deposited ones.",
     "The stated helices and strands are read from the file and not checked against the "
     "coordinates. Entries are assigned by different programs and different versions of them, so "
     "two files can disagree about the same fold, and a predicted model usually states nothing.",
@@ -51,7 +55,10 @@ STRUCTURE_LIMITATIONS = [
     "is kept. A better pairing may exist and not be found, so a low score is weaker evidence "
     "of a different fold than a high score is of the same one.",
     "The pairing keeps the order of both chains, so two chains built of the same pieces in a "
-    "different order, as a circular permutation is, cannot be matched.",
+    "different order, as a circular permutation is, cannot be matched. Where the search for "
+    "one is asked for, it is only run on a pair whose ordered alignment failed or left a tenth "
+    "of the shorter chain out; a permutation that an ordered alignment matches end to end "
+    "would go unnoticed, and nothing here looks for the linker a real permutant carries.",
 ]
 
 
@@ -117,13 +124,27 @@ class ProteinStructureEngine:
                 f"{worst[1].confirmed_fraction:.0%} of the residues sit in a helical span. "
                 "Both come from the same file, so one of the two is wrong about that stretch."
             )
+        lone_strands = [
+            (item.name, element) for item in descriptions for element in item.unpaired_strands
+        ]
+        if lone_strands:
+            longest = max(lone_strands, key=lambda pair: pair[1].residues)
+            warnings.append(
+                f"{len(lone_strands)} stated strands pair with no other strand of their own "
+                f"chain, the longest being residues {longest[1].first_residue}-"
+                f"{longest[1].last_residue} of {longest[0]}, {longest[1].residues} residues. "
+                "A strand commonly pairs with one in another chain, and only one chain is read "
+                "here, so this is a stretch to look at rather than a fault in the file."
+            )
         permuted = [pair for pair in pairs if pair.circular_permutation_at is not None]
         if permuted:
             warnings.append(
                 f"{len(permuted)} pairs match only once the second chain is cut and read from "
                 "another residue, which is what a circular permutation looks like. The pairing "
                 "of those pairs does not run in order along both chains, so their RMSD and "
-                "identity describe a match the sequence alignment cannot reproduce."
+                "identity describe a match the sequence alignment cannot reproduce. On "
+                "generated folds the cut is named within about three residues of where the "
+                "chain was really joined."
             )
         short = [chain.name for chain in usable if len(chain) < _SHORT_CHAIN]
         if short and config.pairing == "structure":
@@ -178,6 +199,9 @@ class ProteinStructureEngine:
                     ),
                     "Superposition: Kabsch rotation of the paired alpha carbons, reflections "
                     "excluded",
+                    "Stated elements: each helix checked against the local geometry, and each "
+                    "strand against the other strands of its chain, three residues or more "
+                    "facing one another in order at 4.0 to 6.2 angstrom",
                     f"Reported: pairs covering at least {config.min_coverage:.0%} of the shorter "
                     f"chain over at least {config.min_aligned_residues} residues",
                     (

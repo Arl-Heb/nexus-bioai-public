@@ -122,9 +122,27 @@ def _value(report: ImageReport, measure: str) -> float:
     return float(getattr(report, measure))
 
 
+def _lineage_lines(parsed: ImagingResult) -> list[str]:
+    """Only where divisions were followed, and always with the caveat: this is what the pixels
+    did, and two objects that touched and parted look the same as one that divided.
+    """
+    if not parsed.divisions_seen and not parsed.joins_seen:
+        return []
+    return [
+        f"{parsed.divisions_seen} tracks begin where an object became two, and "
+        f"{parsed.joins_seen} end where two became one, counting only the frames where the "
+        "areas either side agreed within a third. Each is a reading of the pixels. An object "
+        "that was lost for a frame and found beside its neighbour, and two objects that touched "
+        "and parted, both look exactly like a division here, so read the pair of tracks before "
+        "believing one.",
+        "",
+    ]
+
+
 def _track_lines(parsed: ImagingResult) -> list[str]:
     if not parsed.tracks:
         return []
+    lineage = bool(parsed.divisions_seen or parsed.joins_seen)
     steps = [track.mean_step_px for track in parsed.tracks]
     straight = [track.straightness for track in parsed.tracks]
     in_microns = all(track.mean_step_um is not None for track in parsed.tracks)
@@ -141,6 +159,7 @@ def _track_lines(parsed: ImagingResult) -> list[str]:
         "straightness near 1 is directed movement and one near 0 is an object staying put while "
         "noise moves its measured centre.",
         "",
+        *_lineage_lines(parsed),
         *table(
             [
                 "Image",
@@ -151,6 +170,7 @@ def _track_lines(parsed: ImagingResult) -> list[str]:
                 "Displacement (px)",
                 "Straightness",
                 "Mean area (px)",
+                *(["Came out of", "Ran into"] if lineage else []),
             ],
             [
                 [
@@ -167,6 +187,14 @@ def _track_lines(parsed: ImagingResult) -> list[str]:
                     number(track.displacement_px, 1),
                     f"{track.straightness:.2f}",
                     number(track.mean_area_px, 1),
+                    *(
+                        [
+                            "" if track.parent is None else str(track.parent),
+                            "" if track.merged_into is None else str(track.merged_into),
+                        ]
+                        if lineage
+                        else []
+                    ),
                 ]
                 for track in parsed.tracks[:_REPORTED_ROWS]
             ],
@@ -288,12 +316,12 @@ class ImagingEngine:
         images: Sequence[_Seen],
         inputs: EngineInputs,
         imaging: Imaging,
-    ) -> tuple[list[ObjectTrack], int, int]:
+    ) -> tuple[list[ObjectTrack], int, int, int, int]:
         """Track objects through each time series. The loader only gives one plane, so the frames
         are read again here.
         """
         if not config.track_objects:
-            return [], 0, 0
+            return [], 0, 0, 0, 0
         if imaging.planes_are is not StackAxis.TIME:
             raise InvalidInputError(
                 "Following objects between frames needs a stack whose planes are moments. "
@@ -310,6 +338,8 @@ class ImagingEngine:
             )
         found: list[ObjectTrack] = []
         total = 0
+        divisions = 0
+        joins = 0
         for image in series:
             path = inputs.files.get(image.name)
             if path is None:
@@ -340,10 +370,18 @@ class ImagingEngine:
             scale = image.pixel_size_um if image.pixel_size_um is not None else config.pixel_size_um
             tracks = [
                 track
-                for track in link(centroids, areas, config.maximum_step_px)
+                for track in link(
+                    centroids,
+                    areas,
+                    config.maximum_step_px,
+                    predict=config.predict_motion,
+                    follow_divisions=config.follow_divisions,
+                )
                 if track.length >= MIN_TRACK_FRAMES
             ]
             total += len(tracks)
+            divisions += sum(1 for track in tracks if track.parent is not None)
+            joins += sum(1 for track in tracks if track.merged_into is not None)
             found.extend(
                 ObjectTrack(
                     image=image.name,
@@ -358,11 +396,13 @@ class ImagingEngine:
                     mean_step_um=track.mean_step * scale if scale is not None else None,
                     rows=list(track.rows),
                     columns=list(track.columns),
+                    parent=track.parent,
+                    merged_into=track.merged_into,
                 )
                 for track in tracks
             )
         found.sort(key=lambda track: (-track.frames, track.image, track.identifier))
-        return found[:_REPORTED_TRACKS], total, len(series)
+        return found[:_REPORTED_TRACKS], total, len(series), divisions, joins
 
     def run(self, config: ImagingConfig, inputs: EngineInputs) -> EngineOutput:
         inputs.report_stage("loading")
@@ -550,7 +590,9 @@ class ImagingEngine:
         ]
 
         inputs.report_stage("tracking")
-        tracks, track_total, tracked_images = self._follow(config, seen, inputs, imaging)
+        tracks, track_total, tracked_images, divisions, joins = self._follow(
+            config, seen, inputs, imaging
+        )
 
         inputs.report_stage("comparison")
         comparisons: list[MeasureComparison] = []
@@ -712,6 +754,27 @@ class ImagingEngine:
                     "An object that leaves the field of view, or that the segmentation misses in "
                     "one frame, ends its track there, because a gap is not closed."
                 )
+            if config.follow_divisions and (divisions or joins):
+                warnings.append(
+                    f"{divisions} tracks were read as beginning where an object divided and "
+                    f"{joins} as ending where two became one. On generated series every planted "
+                    "division came back and about one call in seven was something else, usually "
+                    "an object lost for a frame and found beside a neighbour. Look at the pair "
+                    "of tracks before calling it a division."
+                )
+            straight = float(np.median([track.straightness for track in tracks]))
+            if straight > 0.8 and not config.predict_motion:
+                warnings.append(
+                    f"These objects travel straight (median straightness {straight:.2f}), and "
+                    "where they do, looking for one where its own speed would have carried it "
+                    "swaps fewer identities as they pass. Try predict_motion."
+                )
+            if straight < 0.5 and config.predict_motion:
+                warnings.append(
+                    f"These objects wander (median straightness {straight:.2f}), and "
+                    "predict_motion was asked for. On a random walk the prediction points the "
+                    "wrong way as often as not, and it breaks tracks that plain linking keeps."
+                )
             wandering = [track for track in tracks if track.straightness < 0.3]
             if wandering:
                 warnings.append(
@@ -760,7 +823,21 @@ class ImagingEngine:
                 "between consecutive frames by minimising the total distance (the Hungarian "
                 f"algorithm), with no link longer than {config.maximum_step_px:g} pixels. Tracks "
                 f"shorter than {MIN_TRACK_FRAMES} frames are not reported, gaps are not closed "
-                "and objects that merge or split are not followed through it."
+                "and a gap is not closed."
+                + (
+                    " An object was looked for where its own speed and direction would have "
+                    "carried it, not where it was."
+                    if config.predict_motion
+                    else ""
+                )
+                + (
+                    " Where an object became two, or two became one, and their areas agreed "
+                    "within a third, that was recorded on the tracks instead of one ending and "
+                    "another starting."
+                    if config.follow_divisions
+                    else " An object that became two, or two that became one, are not followed "
+                    "through it."
+                )
             )
         if illumination is not None:
             methods.append(
@@ -802,6 +879,8 @@ class ImagingEngine:
                 reported_objects=min(total, _REPORTED_OBJECTS),
                 tracked_images=tracked_images,
                 track_count=track_total,
+                divisions_seen=divisions,
+                joins_seen=joins,
                 maximum_step_px=config.maximum_step_px if config.track_objects else None,
                 tracks=tracks,
                 images=reports,

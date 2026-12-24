@@ -519,3 +519,117 @@ All on this container: Python 3.12.3, PostgreSQL 16, four cores, no GPU.
 
 - `NEXUS_REQUIRE_DATABASE=1 uv run pytest -q`: 1,045 passed in 213 s. `ruff`, `ruff format
   --check`, `mypy` (205 files) and `bandit` (0 issues) clean, run locally.
+
+## 2026-12-24, after the study report and the counting-people work
+
+- `NEXUS_REQUIRE_DATABASE=1 uv run pytest -q`: 1,359 passed in 732 s. `ruff`, `ruff format
+  --check`, `mypy` (230 files) and `bandit` (0 issues) clean, run locally.
+- `uv run nexus demo`: 10 reports and 39 figures in 17 s, against a database migrated to 0010.
+- The survival tests are most of the runtime. Run them on their own with
+  `uv run pytest tests/scientific/test_survival.py` (about 9 minutes) and the rest with
+  `--deselect` on that file (about 4) when working on something else.
+
+## 2026-12-24 — whole suite after the lineage tracker and the fourth performance pass
+
+Run against PostgreSQL at migration 0010, in two parts because survival alone takes ten minutes.
+
+```
+NEXUS_REQUIRE_DATABASE=1 uv run pytest -q --deselect tests/scientific/test_survival.py
+1283 passed, 87 deselected in 403.39s
+
+NEXUS_REQUIRE_DATABASE=1 uv run pytest -q tests/scientific/test_survival.py
+87 passed in 626.47s
+```
+
+1,370 tests, nothing skipped, nothing failing. `ruff check .`, `ruff format --check .`, `mypy nexus apps tests`
+(230 files) and `bandit -r nexus apps` were green before the commit.
+
+## 2026-12-24 — the tiled pass, end to end
+
+A 3,000 by 3,000 uncompressed TIFF holding 40 discs 110 pixels across, read in 36 tiles of 512
+with a margin of 24, less than half a disc:
+
+```
+uv run nexus measure-large-image /tmp/big.tif --tile 512 --margin 24 --full-scale 65535
+40 objects found
+note: 9 objects were wider than the margin and were read again in a window grown around each
+of them, under the same threshold.
+```
+
+All 40 found; before decision 207 it would have measured 31 and counted the rest.
+`tests/scientific/test_tiled_imaging.py` 14 passed, `tests/scientific/test_imaging.py` and
+`tests/unit` 766 passed together with it.
+
+## 2026-12-24 — reading a scanner's own tiles
+
+The same 1,000 by 1,100 field of 20 discs written tiled and zlib-compressed, striped and
+compressed, and as a pyramid with two halvings. All three measured through `page_reader` give the
+same objects and areas as reading the whole image, to within the pixel the accumulated histogram
+can differ by, and the pyramid is measured at full resolution. `tests/scientific/test_tiled_imaging.py`
+18 passed; `tests/scientific/test_imaging.py` with `tests/unit` 752 passed.
+
+Whole suite after it, survival deselected: 1,290 passed (one line of `tests/integration/test_cli.py`
+expected the old wording of the measure-large-image header and was updated).
+
+## 2026-12-24 — strand pairing
+
+Six chains of five segments, from the structure generator. With two hairpins each, all 24 strands
+planted as pairs are called paired; with none, not one of the 12 stated strands is, at half an
+angstrom of displacement. At a full angstrom the recall falls to 12 of 24, which is the jitter
+rather than the rule. `tests/scientific/test_structures.py` 35 passed; with `tests/unit` and
+`tests/integration`, 889 passed.
+
+## 2026-12-24 — a trend along the conditions
+
+Cohorts of 24 subjects over four conditions, 60 taxa with eight planted, three seeds each. A
+planted drift: 8 of 8 called by the trend, 0 of 8 beyond it, the line accounting for 94 to 98 per
+cent of the difference. One condition differing instead: at most 1 of 8 called by the trend, 8 of 8
+beyond it, 2 to 4 per cent. Nothing planted: under 3 per cent of 200 taxa called either way at one
+per cent. `tests/scientific/test_microbiome.py` 130 passed; with `tests/unit` and
+`tests/integration`, 984 passed.
+
+## 2026-12-24 — the separation's span
+
+120 taxa with eight planted, 128 draws. At 15 samples a group the median span over the planted taxa
+falls from 1.06 to 0.52 when every pair is taken, and over the unchanged taxa from 1.18 to 0.44; at
+40 a group, from 0.63 to 0.38 and from 0.74 to 0.23. The separation itself reads -0.23 against
+-0.25 and -0.52 against -0.52. `tests/scientific/test_microbiome.py` 131 passed.
+
+Whole suite behind decisions 210 to 213, survival deselected: 1,298 passed in 274 s, against the
+database at migration 0010. Survival's 87 were last run at 626 s and nothing in that engine
+changed since.
+
+## 2026-12-24 — circular permutations
+
+48 permuted pairs at 0.3 A displacement: ordered alignment 0.71 median, never under 0.5, so the
+search never ran and nothing was reported; rotated 0.92. Ordered alignment pairs 1.00 of the
+shorter chain for an unpermuted same-fold pair and 0.60-0.80 for a permuted one. Gain on 24
+unpermuted same-fold pairs: -0.04 to -0.07, never positive. Through the engine after the change:
+20 of 20 permuted pairs reported, 0 of 4 unpermuted, cut named within about three residues, 7.6 s
+against 0.4 s. `tests/scientific/test_structures.py` 37 passed.
+
+## 2026-12-24 — branch coverage, measured again
+
+`uv run pytest --cov` with survival deselected: 1,300 passed, 89% branch coverage over 17,039
+statements and 4,600 branches, 1,368 statements missed. Lowest in the engines was
+`nexus/engines/activity/validation.py` at 78%, where the independent-set report had never been
+rendered by a test at all; with that report and two refusals covered it reads 89%. The survival
+engine's 35% and 46% are the deselection, not a gap: its own suite covers them.
+
+## 2026-12-24 — authors by ORCID
+
+An id written as a URL, as sixteen bare digits and as a hyphenated id all read back the same; an
+identifier from another registry and a malformed id leave the author with none. On built records,
+two Wangs with different ORCIDs are no longer joined on a shared second name, and one Wang spelled
+two ways is. `tests/unit/test_pubmed.py` 25 passed, `tests/scientific/test_literature.py` 23.
+
+Whole suite after the ORCID work, survival deselected: **1,321 passed in 330 s**, against the
+database at migration 0010. Survival's 87 pass on their own and nothing in that engine changed.
+
+## 2026-12-24 — every report is rendered by a test now
+
+Three were not: the biomarker model card, the biomarker independent-set report and the protein
+sequence report, alongside the compound independent-set report found earlier the same day. Each
+test asserts the numbers the document describes rather than its headings, so a renamed field fails
+it. The model card needs the run's own config, which names the two classes; a card rendered without
+them raises, which is what a real run never does.

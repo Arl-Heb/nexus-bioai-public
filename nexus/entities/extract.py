@@ -8,6 +8,8 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from nexus.datasets.features import MULTIPLE
+
 EntityKind = Literal["gene", "taxon", "compound", "scaffold", "protein", "term"]
 """What a named thing is. Two entries link only when their kind and their identifier agree:
 a compound and a gene that happen to share a string are not the same thing."""
@@ -15,6 +17,11 @@ a compound and a gene that happen to share a string are not the same thing."""
 MATCHED_ON = "identifier as the dataset carries it"
 """How entries are matched. Written into every row so a reader can see what a link rests on,
 and so a future looser match can be told apart from this one."""
+
+MATCHED_THROUGH_ANNOTATION = "gene the dataset's own annotation gives for the feature"
+"""The one looser match there is: a probe-level run also indexes the gene its platform's
+annotation names, so it can meet a run that worked in genes. The row says so, because the
+annotation is a third party's opinion and the probe identifier is not."""
 
 SIGNIFICANT = 0.05
 LABEL_LIMIT = 200
@@ -46,6 +53,34 @@ def entities_in(kind: str, result: Mapping[str, Any]) -> list[ExtractedEntity]:
         if key not in seen:
             seen[key] = entity
     return sorted(seen.values(), key=lambda item: item.rank)[:PER_RUN_LIMIT]
+
+
+def genes_behind(
+    found: Sequence[ExtractedEntity], annotation: Mapping[str, str]
+) -> list[ExtractedEntity]:
+    """The genes a probe-level run's features stand for, as extra entries beside them.
+
+    A probe matching several genes gives one entry each; the run named the probe, and which of
+    its genes carries the signal is not something this can know.
+    """
+    extra: dict[tuple[str, str], ExtractedEntity] = {}
+    already = {(entity.kind, entity.entity_id) for entity in found}
+    for entity in found:
+        if entity.kind != "gene":
+            continue
+        named = annotation.get(entity.entity_id, "")
+        for gene in (part.strip() for part in named.split(MULTIPLE)):
+            key = ("gene", gene)
+            if not gene or key in already or key in extra:
+                continue
+            extra[key] = ExtractedEntity(
+                entity_id=gene,
+                kind="gene",
+                label=gene,
+                role=f"{entity.role}, measured as {entity.entity_id}",
+                rank=entity.rank,
+            )
+    return sorted(extra.values(), key=lambda item: item.rank)
 
 
 def _rows(result: Mapping[str, Any], *path: str) -> Sequence[Mapping[str, Any]]:

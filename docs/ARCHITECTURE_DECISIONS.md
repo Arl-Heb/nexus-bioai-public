@@ -3711,6 +3711,8 @@ One thing is deliberately not claimed. The far tail was not checked: the largest
 null cohort produced here gave a simulated 0.076, so nothing in this measurement says what the
 approximation does at p below 0.01, where a published approximation for a continuum limit is
 usually least reliable. Saying "about twice, between 0.07 and 0.5" is what was measured.
+Decision 203 closes that: 13,000 null cohorts put the tail within reach, and the bound holds
+down to a simulated 0.002 with the margin widening rather than narrowing.
 
 ## 191. No cheaper summary of the Monte Carlo draws, because it is not needed
 
@@ -3877,3 +3879,470 @@ ratio of two. With one sample each, grouping changes the interval by nothing at 
 interval halves to 0.169 and covers 6 times of 12; counting people gives 0.336 and covers 12.
 Halving an interval by measuring the same person again is the clearest version of this mistake
 in the project, which is why the test keeps both halves of it.
+
+## 199. The study from the command line
+
+The study report was reachable only over the API, which means a key, a running server and a
+URL with twenty query parameters for twenty runs. `nexus study RUN_ID... study.md` writes the
+same document, and `study.zip` writes the archive. The gathering the route did moved into
+`nexus/experiments/studies.py` so both call the same code: the route still owns the project
+grants and the audit record, which belong to it and not to a terminal on the server.
+
+## 200. Predicting where an object was going, where that helps
+
+The tracker paired objects by where they were, which is why its own docstring said two
+objects passing closer than they move per frame can swap identities. `predict_motion` pairs
+them by where their own speed and direction would have carried them instead.
+
+It is off by default, and the measurement is why. Counting identities swapped against the
+paths the generator planted, six series of 18 discs over 12 frames: travelling straight at 8
+pixels a frame, the plain tracker swaps 20 and the prediction swaps 9, over the same 134
+tracks. On a random walk the prediction swaps 57 where the plain tracker swaps 39, and breaks
+187 tracks into 284 — the prediction points the wrong way as often as not, and a wrong
+prediction costs a link as well as a name. Both halves are tests.
+
+A run cannot be told which kind of motion it has, but it can look: where the tracks it found
+are straight (median straightness above 0.8) the run now says that predicting would swap fewer,
+and where they wander and prediction was asked for anyway, it says that too.
+
+## 201. The published mixture for the sampling fraction, built, measured, not kept
+
+ANCOM-BC estimates the difference in sampling fraction by fitting three normals to the
+per-taxon differences and taking the centre of the component the taxa that held still belong
+to. This project has always used the median of those differences instead, and the open item was
+to build the published estimator, on the argument that it is the first estimate here that does
+not assume most taxa held still.
+
+It was built — an expectation-maximisation over three normals, with the largest component read
+as the still one, the median as the fallback — and measured against the median on cohorts of
+60 samples and 200 taxa with the sampling fraction planted. Comparing the estimate with the
+planted truth:
+
+| what changed | truth | median | mixture |
+| --- | --- | --- | --- |
+| nothing | 0.17 | 0.17 | 0.20 |
+| 30 taxa of 200 raised | 0.78 | 0.77 | 0.80 |
+| 80 of 200 raised | 1.51 | 1.37 | 1.55 |
+| 120 of 200 raised | 2.02 | 0.43 | 0.69 |
+| 80 raised, that group also read twice as deep | 0.51 | 0.37 | 0.93 |
+
+The mixture is better on one row, worse on two, and both collapse where a majority of the
+community moved, which is the row the item was meant to fix — once most taxa have risen there
+is nothing in the counts to tell that apart from a deeper read, and no estimator of this shape
+recovers it. The taxa the test then calls barely move: at 30 and 80 changed both estimators
+find every planted taxon with one to three false calls, and where the mixture is the worse
+estimate it costs real findings (60 of 80 planted found against the median's 80, with 30 false
+calls against one).
+
+So the median stays, the mixture is not in the codebase, and this entry is here so nobody
+writes it again. Two variants were measured on the way and are worse than either: taking the
+narrowest component rather than the largest, and fitting only to taxa seen in every sample.
+Fitting the mixture per sample rather than per pair of groups is worse still — a single sample
+has a few hundred residuals, too few for three overlapping components, and the median beat it
+on every cohort tried.
+
+## 202. A probe-level study meets a gene-level one, through the platform's own annotation
+
+The entity index matched identifiers exactly, which meant a study analysed in probe sets and
+a study analysed in gene symbols shared nothing at all, however much they agreed. Measured on
+one cohort carried as two studies, one in probes and one in genes: nothing shared on
+identifiers, 25 of the 25 genes the gene-level study named shared once the annotation is read.
+
+A run that worked in features now also indexes the genes its own dataset's annotation gives
+for them, as extra entries beside the probe rows rather than instead of them. Three things
+keep that honest. The mapping comes from the annotation the dataset carries, not from a table
+this project keeps, so no run is linked through a third party's opinion the dataset's owner
+never saw. Those rows carry their own `matched_on`, "gene the dataset's own annotation gives
+for the feature", and an `appears_in` entry now carries the other end's too, so a reader can
+see which end of a link rested on what. And the role says which probe the gene was measured
+as, which is also what the study report's table shows.
+
+A probe matching several genes is indexed under each of them: the run named the probe, and
+nothing in an annotation says which of its genes carried the signal. Both the symbol and the
+Entrez gene id are indexed where the annotation carries both, because a study in symbols and a
+study in stable ids are both studies in genes.
+
+## 203. The approximate break p-value, checked where decision 190 said it was not
+
+Decision 190 offered `break_search: approximate` as an upper bound and said plainly that the
+far tail was unchecked: the null cohorts measured there never produced a statistic whose
+simulated p fell below 0.076, so nothing said what the formula did below 0.01, which is where
+an approximation for a continuum limit is usually least reliable.
+
+That has now been measured, by taking the null distribution of the search statistic itself
+rather than pricing each cohort separately: 10,000 null cohorts of 100 people and 3,000 of 300,
+each searched with the same seven candidates, and the statistic recorded. Where that empirical
+distribution puts a given p, the formula reads:
+
+| simulated p | statistic, 100 people | formula | statistic, 300 people | formula |
+| --- | --- | --- | --- | --- |
+| 0.100 | 5.238 | 0.200 | 5.129 | 0.209 |
+| 0.050 | 6.548 | 0.114 | 6.377 | 0.123 |
+| 0.020 | 8.413 | 0.050 | 8.226 | 0.055 |
+| 0.010 | 9.588 | 0.030 | 9.006 | 0.039 |
+| 0.005 | 11.101 | 0.015 | 10.020 | 0.024 |
+| 0.002 | 12.861 | 0.007 | 10.945 | 0.016 |
+
+The bound holds the whole way down, and the margin widens rather than narrows: about twice the
+simulated p at 0.1, three times at 0.01, and three to eight times at 0.002. So the description
+everywhere — a change it finds is worth believing, a change it misses is not ruled out — is
+right in the tail as well, and more so. Those pairs are now a test; it asserts both that the
+formula never reads below what was simulated and that it stays within a factor of ten, since a
+bound that answers 1.0 to everything would also be an upper bound.
+
+What is still not claimed: these are exponential times with independent censoring and a null
+predictor, which is the null the pricing simulation assumes rather than every null a real
+cohort could be. A cohort with heavy ties or a predictor that drifts with the clock was not
+tried.
+
+## 204. Following an object through a division, and saying what that claim rests on
+
+`docs/NEXT_STEPS.md` has carried "a merge or a split, which needs a decision about what the
+objects are" since the tracker landed. The decision is this: the tracker reports what the pixels
+did and names the pair of tracks involved, and it never calls it biology.
+
+The generator had to go first, because there was nothing whose answer was known: a disc can now
+divide at a stated frame into two of half its area that keep its heading, so they stay beside
+one another and drift apart the way two daughters do. `SyntheticImages` carries the frame each
+track starts at and every (frame, parent, daughter) it drew.
+
+The tracker's pairing is still one object to one object. What is new is what it does with the
+leftovers. An object with no partner in the next frame, sitting beside one that was paired, is
+read as the second half of that object where three things hold: the two parts are no further
+apart than the parent was wide, each is within a step of where the parent was, and their areas
+add up to the parent's within a third. The mirror case gives a track that ran into another.
+Using the parent's own width rather than the step is the part that matters: a step is how far a
+whole object travels, and two halves that have just parted are still inside the footprint the
+whole one had. With the step as the limit, every planted division was missed.
+
+Measured against the planted lineage, four series of six discs with two dividing in each: all 8
+planted divisions found, each joined to the right track, with 19 calls for 16 events across
+eight series. Where nothing divides, one call in eight series. So the recall is complete and
+about one call in seven is something else — usually an object lost for a frame and found beside
+a neighbour, sometimes two objects that touched and parted. That caveat is in the config
+description, the report, the warning and the tests, because a division and two cells touching
+are the same picture.
+
+Off by default, and the result carries `divisions_seen` and `joins_seen` beside the tracks, each
+of which now names the track it came out of or ran into.
+
+## 205. Burned-in text under about twelve pixels, measured twice and still not found
+
+Decision 155 left small text as a stated limit: 40 of 40 found at 18 pixels, 15 of 20 at 14,
+11 of 20 at 12, none at 10 or below. `docs/NEXT_STEPS.md` has carried it since as needing "the
+strokes themselves rather than the glyph shapes". Two ways of doing that were built and
+measured, and neither is in the codebase.
+
+The first replaces hollowness with thinness of stroke: a glyph too small to have a hole in it
+is still drawn with a pen, so twice the deepest point inside a mark is about one stroke, and a
+filled object of the same height is thicker. It is inert. Detection at 8, 10, 12, 14 and 18
+pixels was unchanged, in both polarities, and so was every negative. The reason is upstream:
+at 10 pixels the extreme-intensity mask keeps only slivers of each glyph, so the marks the
+shape rules see are one or two pixels tall and never reach the shape rules at all.
+
+The second works a word at a time instead: glue each glyph's slivers together along the row,
+then look for components the shape of a word — a few pixels tall, several times as wide, drawn
+in a thin stroke, with the ink and gaps of letters along their own row. That one finds text,
+19 or 20 of 20 at every size from 8 pixels up. It also calls writing in finely grained noise
+and in four of the eight galleries this project's own generator draws, which are discs on a
+shaded background with no writing anywhere.
+
+That decides it. This detector's answer refuses a DICOM, so a false alarm stops real work on an
+image that was never annotated, and a quiet image is already documented as proving nothing. A
+rule that finds text at 8 pixels and calls half of an ordinary image set annotated is worse
+than the limit it replaces. What the measurement says is narrower than "needs the strokes":
+below about 12 pixels the strokes are not in the thresholded mask to be measured, so anything
+of this kind would have to drop the intensity threshold, and that is what brings the bright
+tissue in. Reading the pixels properly would mean recognising characters, which is a model and
+a dependency, not a rule.
+
+## 206. Making the ordination's distances Euclidean, measured and left out
+
+2026-12-24. Decision 153 kept the part of a dissimilarity that the negative eigenvalues hold, for
+the dispersion comparison. The same question was open for the ordination, whose picture can only
+draw real axes: the two published ways of closing it add a constant to the off-diagonal, Lingoes
+(1971) to the squared distances and Cailliez (1983) to the distances themselves, and both make
+every axis real by construction.
+
+Both were built and measured on Bray-Curtis, over every shape of cohort this project can make:
+smooth communities (40 x 150, 60 x 400), sparse shallow tables down to 200 reads over 2,000 taxa,
+two to four communities sharing no taxa at all, and a transect where each taxon peaks at one point
+along a gradient, which is the arch that classical scaling is known for.
+
+The negative share never reached 2 per cent. It was 0.5 and 0.9 per cent on ordinary cohorts, 1.6
+at the sparsest, 0.2 to 0.4 on the transects, and indistinguishable from zero on the shallow
+tables. Both corrections removed it. Neither changed the picture: the rank correlation between the
+distances the flat map draws and the real ones agreed with the uncorrected map to three decimal
+places in every cohort (0.899 / 0.899, 0.725 / 0.725, 0.986 / 0.986, and so on). What they did
+change is the headline, lowering the share the first two axes explain by two to five points
+(35.9 to 33.1, 90.9 to 88.7), because the constant adds a dimension's worth of spread that the
+first axes have to share.
+
+So neither goes in. The engine already reports the negative share on every run and warns past a
+threshold, and that is the honest handling of a flat picture of a non-Euclidean distance: say how
+much is missing rather than add a constant that hides it without moving a point. Cailliez' constant
+is also five times Lingoes' throughout and distorts marginally more, which is worth knowing if this
+is ever reopened on a distance that does produce a large negative share.
+
+## 207. An object wider than a tile's margin is read again, not just counted
+
+2026-12-24. The tiled pass (decision 175) reads an image in tiles with a margin around each, so an
+object near a tile's edge is still seen whole. One wider than the margin was counted and left out,
+and the run said so. That is safe but it loses exactly the objects a study is usually most
+interested in, and the fix is cheap: read the object again in a window grown around one of its own
+pixels, doubling the reach until it fits, under the same whole-image threshold as every other pass.
+A megapixel, or four tiles' worth where the tiles are larger, is as much as one object may be read
+in; past that it is reported as before.
+
+Measured against the whole image on fields of 14 discs 80 pixels across, tiled at 256 with a margin
+of 16, over three seeds: the plain pass measured 10, 10 and 11 of 14 and the second look measured
+all 14, every area matching the whole image's to within a fiftieth. On crowds of 60 discs close
+enough to touch, the plain pass measured 57 and 53 and the second look 61 and 60.
+
+Two things were found and fixed on the way:
+
+- **A part of a cut object was being reported as a whole one.** Where objects that touch are
+  divided, the division can leave a sliver along the window's edge, and the rest of the object then
+  touches nothing. The old rule asked whether an object's own pixels reached a side of the window,
+  so it kept that rest as if it were whole: in the first field measured, one disc of 5,021 pixels
+  was reported as an object of 2,629. What counts as cut off is now the patch of foreground, not
+  the part, so anything sharing foreground with a pixel on a side that is not the image's own is
+  cut off. That is why the plain pass above measures 10 where it used to claim 11.
+- **The seed pixel is taken from the middle of the part, not the first pixel found.** A pixel on
+  the boundary can fall below the threshold once the smoothing around it comes from a different
+  window, and the object is then not found in the grown window at all.
+
+What it costs is a crowd divided differently: in the wider window the division can land elsewhere,
+and the seed can end up in a thin piece. Where that piece is smaller than the part that was cut
+off, the object is reported instead of measured. Where it is not, it is measured, and one extra
+piece in sixty discs appeared that way at a margin a third of an object's width. None appears at a
+margin wider than the objects, which is what the margin is for and what the run still advises.
+
+## 208. A stack with the channels last is read, not refused
+
+2026-12-24. The tiled reader memory-maps a TIFF and expected the channels first, refusing anything
+else, because a three-axis array on its own cannot say which axis is which: an image 2,000 pixels
+wide with three channels and an image three pixels wide with 2,000 of them have the same shape. A
+TIFF does say, though. Its axes are named, and the samples of one pixel are the S axis, which comes
+last. So the reader asks the file: where the axes end in S the channels are moved to the front and
+everything downstream is unchanged. A file that names no axis at all is still refused, with the
+same advice.
+
+Checked by writing one stack both ways, segmenting on the first channel and measuring the stain in
+the second: the areas and the per-channel means agree exactly between the two files. Reading a
+channel of a channels-last file strides through memory rather than running along it, which is
+slower per tile and still reads only the tile.
+
+## 209. Reading a tiled, compressed or pyramidal scan through the file's own tiles
+
+2026-12-24. The tiled pass could only read a file a memory map can hold: uncompressed and
+contiguous. That leaves out most of what a slide scanner writes, since those files are tiled and
+compressed, and it is exactly the case tiling exists for. `page_reader` reads such a file by asking
+the page where each of its own tiles or strips sits in the file, decoding only the ones a rectangle
+covers, and laying them into the rectangle. The last tile or strip of an image holds only the rows
+that are left, so it is laid into a full-sized chunk and nothing past the image's edge is read.
+Sixteen decoded chunks are kept, because the margins mean neighbouring rectangles ask for the same
+tile again.
+
+It reads the full-resolution level of a pyramid, not a smaller one: a scanner's own halvings are
+there to look at, and measuring one of them would quietly report half the resolution's answer.
+A file storing each channel as its own plane is refused, with what to do about it, rather than
+read as if the planes were rows.
+
+Checked against the whole image on a 1,000 by 1,100 field of 20 discs, written three ways: tiled
+and zlib-compressed, striped and compressed, and as a pyramid with two halvings. All three give
+the same objects and the same areas, to within the pixel the accumulated histogram's threshold can
+differ by. On a flat uncompressed file it also costs nothing measurable against the memory map
+(0.45 seconds against 0.44), because the work is in the segmentation either way. The memory map
+stays the first thing tried, since it reads a stack of channels that this does not.
+
+It is a context manager: the file stays open while the rectangles are read.
+
+## 210. The other alert catalogues RDKit ships, offered but never applied by themselves
+
+2026-12-24. Runs apply PAINS, BRENK and NIH. RDKit also ships ZINC and seven ChEMBL ones, which are
+the screening or purchasing rules of one organisation each: Glaxo's hard filters, Pfizer's LINT,
+Inpharmatica's, the NIH repository's MLSMR, SureChEMBL's patent filters, BMS's, Dundee's, and what
+a supplier will not sell. They were measured on 2,000 compounds of the NCI collection, which RDKit
+ships and which is varied real chemistry rather than anything this project generated.
+
+Two of them are not new catalogues at all. RDKit's CHEMBL_BMS raises the same alerts as NIH, filter
+for filter, on every compound tried, and CHEMBL_Dundee flags the same compounds as BRENK. A run
+naming NIH and CHEMBL_BMS would report the same alert twice as if two catalogues agreed, so
+CHEMBL_BMS is deliberately not offered and the reason is written where the names are.
+
+The rest are offered and off by default. What they flag, on those 2,000 compounds: PAINS 6 per
+cent, ZINC 10, Glaxo 21, NIH 26, SureChEMBL 38, Inpharmatica 38, LINT 58, BRENK 63, MLSMR 69. The
+three applied now already flag 66 per cent of that collection between them, and MLSMR alone adds
+259 compounds they miss. A catalogue that flags two of every three compounds in a real library is
+a policy, not a finding, so a run that asks for one gets a warning saying exactly that, with the
+measured range in it. None of them is ever a filter: an alert is reported beside its catalogue and
+nothing is dropped for having one.
+
+## 211. Strands checked against each other, and a sheet planted to check them with
+
+2026-12-24. Decision 115 checked each stated helix against the coordinates. Strands were left,
+and measuring the obvious counterpart of the helix rule said why: a span from one residue to the
+next but one puts most stated strand residues in an extended band and a good share of helix
+residues in it too, which is no separation at all. What makes a strand a strand is not its own
+shape, it is that it lies alongside another one. That is the check here.
+
+`unpaired_strands` takes each stated strand and asks whether any other stated strand of the same
+chain runs beside it: alpha carbons facing one another at 4.0 to 6.2 angstrom, three or more in a
+row, and their partners following in order rather than merely being nearby. The register is the
+part that matters. Two strands crossing at a right angle come within the distance at one point and
+pair at none, and a test holds that case.
+
+The generator had no sheet in it to measure against, so it now builds one. `hairpins` places that
+many segments as a pair of strands 4.8 angstrom apart with their pleats out of phase, joined by a
+two-residue turn that keeps every step a bond length, and followed by a loop so the second strand
+does not read as one stretch with whatever comes next.
+
+Measured on six chains of five segments: with two hairpins each, all 24 planted strands are called
+paired, and with none, not one of the 12 stated strands is, at a displacement of half an angstrom.
+At a full angstrom of displacement the recall falls to 12 of 24, because the jitter is then a fifth
+of the spacing the rule looks for. Deposited coordinates are far better than that, but the number
+is here because it is the generator this was judged on, and the run says the rule was measured on
+generated chains.
+
+What the run reports is deliberately mild: a strand pairs with another in a different chain as
+often as not, and only one chain is read, so an unpaired strand is a stretch to look at and never
+a fault in the file.
+
+## 212. The order the conditions were measured in, where a run names it
+
+2026-12-24. Decision 158 compared three or more conditions measured in the same subjects. It asked
+one question: do the conditions differ at all. A drift with time and a difference between treatments
+answer that question the same way, which was written into the limitations and left there.
+
+`condition_order` names the conditions in the order they were measured, and the difference is then
+split in two. The trend is a contrast: each subject contributes one number, the sum of their
+measurements weighted by the condition's place in the order, and the test is a one-sample t on
+those numbers. A contrast has one variance and nothing to be unequal with, so it needs no
+sphericity correction, unlike the comparison it comes from. What is left of the difference is
+tested the corrected way on the same error term, over one degree of freedom fewer. Each taxon
+carries `trend_p_value`, `beyond_trend_p_value` and the share of the difference the straight line
+accounts for.
+
+Measured on cohorts of 24 subjects over four conditions, 60 taxa with eight planted, three seeds
+each. Where the planted taxa drift steadily along the order: all eight are found by the overall
+test, all eight by the trend, none beyond it, and the line accounts for 94 to 98 per cent of the
+difference. Where one condition alone differs: all eight found by the overall test, at most one by
+the trend, all eight beyond it, and the line accounts for 2 to 4 per cent. Where nothing was
+planted, neither test calls more than 3 per cent of 200 taxa at one per cent. That separation is
+the whole point of the split, and it is the test.
+
+The order is named rather than taken from how the groups happen to be listed, because the groups of
+a run are listed as the first, the second and then the rest, which is not the order of anything. The
+run's warning says in words that the order is the run's own assertion and not something the counts
+carry, and reading a drift back to front gives the same p-value with the sign reversed, which a
+test holds. A carry-over from one condition into the next is still not modelled.
+
+## 213. Pairing every sample for the separation, so the span holds one thing
+
+2026-12-24. Decision 186 reported the 5th and 95th percentiles of the separation across the draws
+and said plainly that the span is not a confidence interval, because it holds two things at once:
+the uncertainty of the drawn composition and the randomness of pairing samples across the groups.
+Separating them was left open. It needed the pairing to stop being random, which means pairing
+every sample with every other.
+
+`separation_pairing: exhaustive` does that. The ratio is the same, the pairs are all of them, and
+the spread across the draws then holds the drawn composition alone.
+
+Measured on generated cohorts, 120 taxa with eight planted, 128 draws. At 15 samples a group the
+median span over the planted taxa falls from 1.06 to 0.52, and over the unchanged taxa from 1.18 to
+0.44. At 40 a group it falls from 0.63 to 0.38, and from 0.74 to 0.23. The separation itself does
+not move: -0.23 against -0.25, and -0.52 against -0.52. So about half of what the span used to say
+was the pairing, and at small cohorts rather more than half.
+
+It is not the default, because the sampled pairing is what ALDEx2 does and a number named after a
+published statistic should be that statistic unless a run asks otherwise. The work is every pair
+times every taxon times every draw, so it is offered up to 2,500 cross-group pairs, fifty samples a
+group; past that the run says in words that it paired at random instead. Where it is used the run
+says that too, and the limitation now carries both halves of the measurement.
+
+## 214. Generating real permuted folds, and looking for them where the score was good
+
+2026-12-24. Decision 116 built the permutation search and decision 124 refined its seeds, but the
+only permuted pair ever tried was hand-built: two random walks with the halves swapped, which the
+search matched at 0.95 against 0.6 for an ordered alignment. The generator built none, so nothing
+said how the search behaves on a fold made of helices and strands, cut at an arbitrary element
+boundary, with coordinate noise on both copies.
+
+`SyntheticStructureConfig.permuted_members` now builds them. For each family, that many extra
+members are cut between two elements and joined the other way round: the same shape, visited in
+another order, with the stated helix and strand records moved to their new residue numbers and the
+sequence rolled with the chain. `SyntheticStructures.permutation_cuts` records where each was
+joined, and `known_permutations.json` is written beside `known_truth.json`.
+
+The first measurement on those found something the hand-built pair could not. The gate only ran the
+search where the ordered alignment had already failed, `score < min_tm_score`, and on real folds it
+does not fail: over 48 permuted pairs at 0.3 A displacement the ordered alignment scored 0.71 and
+never dropped below 0.5, so the search was never run and not one permutation was reported. The
+rotated score on the same pairs is 0.92. A permutation went unnoticed exactly where the two chains
+are most plainly the same fold.
+
+What separates them cheaply is not the score but how much of the chain the ordered alignment used.
+A same-fold pair that is not permuted pairs up end to end, 1.00 of the shorter chain over 24 pairs
+at both 0.3 and 0.8 A. A permuted pair leaves a fifth to two fifths out, 0.60 to 0.80. So the gate
+is now the failed score or more than a tenth of the shorter chain left out, and the share is
+already counted.
+
+The gain requirement, 0.1, is what keeps that from inventing permutations, and it was measured on
+the case that matters: 24 pairs of the same fold that are not permuted gave a gain of -0.04 to
+-0.07, never positive. Cutting a chain that does not need cutting makes the match worse. Through
+the engine, 20 of 20 truly permuted pairs are reported and 0 of 4 unpermuted ones, at both noise
+levels, with the cut named within about three residues. Before the change, 0 of 20.
+
+The cost is why it is still not simply run on every pair: 0.25 s against 0.01 s at 70 residues,
+2.58 s against 0.22 s at 400, the length limit. Twenty-four same-fold pairs took 7.6 s against 0.4.
+On real proteins the share left out will cross a tenth more often than it does between generated
+members of the same length, so the search will run more often there; the gain requirement, not the
+gate, is what decides what gets reported.
+
+Still not claimed: the generator makes no linker where a real permutant has one, and leaves the old
+termini unjoined. The shapes are therefore the same shape, which is the easy end of the problem.
+
+## 215. An ORCID is a better handle for an author than a name
+
+2026-12-24. The author counts and the co-authorship groups matched people by name. Decision 103
+said what that costs: two spellings are two people, two people with one name are one author, and
+full names only narrow it. PubMed carries an ORCID for some authors, in `Author/Identifier` with
+`Source="ORCID"`, so where it is there the question of who someone is has already been answered by
+the person themselves.
+
+`LiteratureRecord.author_orcids` lines up with the author list, blank where there is none, and
+`record.people` now returns `orcid:0000-...` for an author who gave one and the full name for the
+rest. That is the only place identity is decided, so the author counts, the co-authorship groups
+and the duplicate check all follow from it.
+
+The parser reads the id however it is written: a bare sixteen digits, a hyphenated id, or an
+`https://orcid.org/` URL, all normalised to the hyphenated form. An identifier from another registry
+is passed over, and so is an id that is not sixteen characters. Where nobody in a record gave one
+the column is empty rather than a row of separators.
+
+It is an addition, not a replacement, and the run says so: the report states how many records carry
+at least one and how many author slots that covers, and the limitation now reads that most of a
+corpus still rests on names. BibTeX and RIS exports carry no ORCID, so an imported corpus is
+unchanged.
+
+What it does, measured on records built for it: two people of one name stay two people and are no
+longer joined, and one person whose name is spelled two ways is joined where a name match would
+have missed them. Both are cases a name cannot get right in either direction.
+
+## 216. A rescale slope the file states, and one it does not
+
+2026-12-24. Two faults in the DICOM reader, both found by writing the files that would show them.
+
+A negative rescale slope turns the stored range back to front, so a file that states no window had
+its fallback window computed as `(0, -65535)` and was refused for having no width. The two bounds
+are now ordered. The mapping stays monotone in the stored value, which is what a measurement needs;
+the discs in the test file are still brighter than the background.
+
+A rescale slope of 0 was read as 1, because the slope was fetched as `float(... or 1)` and 0 is
+falsy. An absent slope is 1 by the standard, but a stated 0 is a statement: it maps every value to
+the intercept, and reading it as 1 is a guess about what the writer meant. It is now refused with
+that said.
+
+Neither file is common. Both are the kind where a reader quietly produces numbers that look fine,
+which is worse than a refusal.

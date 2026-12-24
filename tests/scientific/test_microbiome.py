@@ -844,6 +844,38 @@ def _visit_run(data: SyntheticMicrobiome, directory: Path, conditions: int) -> M
     )
 
 
+def test_naming_the_visit_order_splits_the_difference_along_it(tmp_path: Path) -> None:
+    """The planted change is in the last visit, which is partly a line and partly a step."""
+    data = _visits(4)
+    names = [f"visit{index + 1}" for index in range(4)]
+    result = run(
+        data,
+        tmp_path,
+        permutations=199,
+        subject_column="subject_id",
+        design="paired",
+        first_group=names[0],
+        second_group=names[-1],
+        additional_groups=names[1:-1],
+        condition_order=names,
+    )
+    planted = {taxon for taxon, effect in data.true_effects.items() if effect != 0}
+    found = [item for item in result.differences if item.q_value < 0.05]
+    changed = [item for item in found if item.taxon_id in planted]
+
+    assert changed, "the planted taxa are still found"
+    assert all(item.trend_p_value is not None for item in found)
+    assert all(item.beyond_trend_p_value is not None for item in found)
+    # A change in the last visit alone is not a straight line through all four, so part of it
+    # has to sit beyond the trend. The order is the run's own assertion, and the report says so.
+    assert any(
+        item.beyond_trend_p_value is not None and item.beyond_trend_p_value < 0.05
+        for item in changed
+    )
+    assert any("visit1 then visit2 then visit3 then visit4" in line for line in result.methods)
+    assert any("this run's assertion" in line for line in result.warnings)
+
+
 def test_four_visits_of_the_same_subjects_are_compared_within_subject(tmp_path: Path) -> None:
     """The planted change is in the last visit alone, so the follow-up must point at it."""
     result = _visit_run(_visits(4), tmp_path, 4)
@@ -919,6 +951,93 @@ def test_the_correction_is_what_keeps_the_test_honest() -> None:
     plain = stats.f.sf(table["statistic"].to_numpy(dtype=float), degrees, error_degrees)
     assert float((plain < 0.05).mean()) > 0.06, "the plain test over-calls"
     assert float((table["p_value"] < 0.05).mean()) < 0.055, "the corrected one does not"
+
+
+def _ordered_conditions(
+    kind: str, seed: int, subjects: int = 24, taxa: int = 60, conditions: int = 4
+) -> list[pd.DataFrame]:
+    """Cohorts where the first eight taxa drift along the order, or move in one condition."""
+    generator = np.random.default_rng(seed)
+    values = generator.normal(0, 1, (subjects, 1, taxa)) + generator.normal(
+        0, 0.6, (subjects, conditions, taxa)
+    )
+    if kind == "drift":
+        values[:, :, :8] += np.arange(conditions, dtype=float)[None, :, None] / (conditions - 1)
+    elif kind == "treatment":
+        values[:, 2, :8] += 1.0
+    return [pd.DataFrame(values[:, index, :]) for index in range(conditions)]
+
+
+def test_pairing_every_sample_halves_the_span_and_leaves_the_separation() -> None:
+    """The span held two things at once; this is the measurement that says how much each was."""
+    data = generate_microbiome(
+        SyntheticMicrobiomeConfig(
+            samples=30, taxa=120, affected_taxa=8, log2_fold_change=2.0, cohort_seed=2
+        )
+    )
+    counts = data.counts
+    labels = data.metadata["condition"].to_numpy()
+    first = counts[labels == labels[0]]
+    second = counts[labels != labels[0]]
+
+    sampled = monte_carlo_clr(first, second, draws=64, seed=3)
+    every = monte_carlo_clr(first, second, draws=64, seed=3, pairing="exhaustive")
+    planted = [taxon for taxon, effect in data.true_effects.items() if effect != 0]
+
+    def span(table: pd.DataFrame) -> float:
+        held = table.loc[planted]
+        return float((held["separation_high"] - held["separation_low"]).median())
+
+    assert span(every) < 0.75 * span(sampled)
+    # The number itself is the same; it is only its spread across the draws that was inflated.
+    assert every.loc[planted, "sample_separation"].to_numpy() == pytest.approx(
+        sampled.loc[planted, "sample_separation"].to_numpy(), abs=0.25
+    )
+    with pytest.raises(ValueError, match="'sampled' or 'exhaustive'"):
+        monte_carlo_clr(first, second, draws=4, pairing="all")
+
+
+def test_the_trend_along_the_order_tells_a_drift_from_a_treatment() -> None:
+    """The split is the whole point: without it both look like 'the conditions differ'."""
+    for seed in (1, 2, 3):
+        drift = repeated_measures(_ordered_conditions("drift", seed), order=[0, 1, 2, 3])
+        treatment = repeated_measures(_ordered_conditions("treatment", seed), order=[0, 1, 2, 3])
+        planted = drift.index[:8]
+
+        # Both are found by the overall test, and only the drift is a straight line along the
+        # order; what the treatment does lies beyond any line.
+        assert (drift.loc[planted, "q_value"] < 0.05).all()
+        assert (treatment.loc[planted, "q_value"] < 0.05).all()
+        assert (drift.loc[planted, "trend_p_value"] < 0.01).all()
+        assert (drift.loc[planted, "beyond_trend_p_value"] > 0.01).all()
+        assert (treatment.loc[planted, "beyond_trend_p_value"] < 0.01).all()
+        assert int((treatment.loc[planted, "trend_p_value"] < 0.01).sum()) <= 1
+        assert float(drift.loc[planted, "trend_fraction"].median()) > 0.9
+        assert float(treatment.loc[planted, "trend_fraction"].median()) < 0.1
+
+
+def test_nothing_is_called_a_trend_where_nothing_changes() -> None:
+    table = repeated_measures(_ordered_conditions("nothing", 4, taxa=200), order=[0, 1, 2, 3])
+    assert float((table["trend_p_value"] < 0.01).mean()) < 0.03
+    assert float((table["beyond_trend_p_value"] < 0.01).mean()) < 0.03
+
+
+def test_the_order_has_to_be_named_before_it_is_used() -> None:
+    plain = repeated_measures(_ordered_conditions("drift", 1))
+    assert "trend_p_value" not in plain.columns
+    with pytest.raises(ValueError, match="every condition exactly once"):
+        repeated_measures(_ordered_conditions("drift", 1), order=[0, 1, 2])
+
+    # Naming the conditions in another order is a different question, and gives a different
+    # answer: a drift read back to front is still a straight line, with the sign reversed.
+    forward = repeated_measures(_ordered_conditions("drift", 1), order=[0, 1, 2, 3])
+    backward = repeated_measures(_ordered_conditions("drift", 1), order=[3, 2, 1, 0])
+    planted = forward.index[:8]
+    assert (forward.loc[planted, "trend_statistic"] > 0).all()
+    assert (backward.loc[planted, "trend_statistic"] < 0).all()
+    assert forward.loc[planted, "trend_p_value"].to_list() == pytest.approx(
+        backward.loc[planted, "trend_p_value"].to_list()
+    )
 
 
 def test_the_paired_statistic_follows_its_definition() -> None:

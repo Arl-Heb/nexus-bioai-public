@@ -31,12 +31,18 @@ Not checked yet:
   obvious counterpart of the helix rule, puts 40 to 72 per cent of stated strand residues in
   an extended band and 0 to 40 per cent of helix residues in the same band. That is not a
   separation worth acting on, and the generator's jitter is part of the reason, so the rule
-  cannot be judged until it is run against real deposited chains. A sheet is defined by one
-  strand pairing with another, which is the check worth building, and it needs structures
-  whose strands actually pack together.
-- Circular permutations: done (decision 116), `find_circular_permutations`. What remains is
-  running it on real permuted pairs; the synthetic generator builds none, so the evidence so far
-  is a hand-built pair of swapped lobes.
+  cannot be judged until it is run against real deposited chains. The check worth building was
+  the other one, and it is done, 2026-12-24 (decision 211): a stated strand is judged on whether
+  another strand of the same chain runs beside it, in register, and the generator now plants
+  hairpins to measure that against. What is left is running it on deposited chains, where a
+  strand's partner is often in another chain.
+- Circular permutations: done (decision 116), `find_circular_permutations`. The generator builds
+  permuted members since 2026-12-24 (`permuted_members`, decision 214), which found that the
+  search was never being run on them: an ordered alignment of a real permuted fold still scores
+  0.71, above the threshold that used to gate the search. The gate now also opens where the
+  ordered alignment left a tenth of the shorter chain out, and 20 of 20 permuted pairs are
+  reported against 0 before. What remains is a deposited permuted pair, which needs
+  files.rcsb.org, and a generator that builds the linker a real permutant carries.
 - Let a search run against a real reference such as UniProt or Pfam. This needs a connector that
   downloads it under its own licence and registers it as an ordinary dataset version; the search
   engine itself already takes any registered protein dataset.
@@ -96,9 +102,10 @@ synthetic-only any more except the generators, which stay for testing.
 - Test the one lead, Lactobacillus higher beside gastric cancer (decision 75), in a third study.
 - ~~A paired design over more than two conditions~~ Done, 2026-12-23 (decision 158): the
   repeated-measures analysis of variance with the Greenhouse-Geisser correction, with the paired
-  test as the follow-up between each pair of conditions. What is left is the order the conditions
-  were measured in — a trend over time and a difference between treatments look the same to this —
-  and a carry-over term for a crossover whose periods are not independent.
+  test as the follow-up between each pair of conditions. The order the conditions were measured
+  in is done too, 2026-12-24 (decision 212): `condition_order` names it and the difference is
+  split into a trend along that order, tested as a contrast, and what is left beyond the line.
+  What is left is a carry-over term for a crossover whose periods are not independent.
 - ~~Continuous variables~~ Done, 2026-12-23 (decision 131): `gradient_columns`. More than one
   factor at a time is the remaining half: the machinery (`_added_term`) now supports it, and
   a second grouping is named by `factor_columns` (decision 132), and `test_interactions`
@@ -110,17 +117,23 @@ synthetic-only any more except the generators, which stay for testing.
 - ~~A dispersion comparison that keeps the part of the dissimilarity the negative eigenvalues
   hold~~ Done, 2026-12-23 (decision 153): `dispersion_space: with_negative`, checked against
   Gower's identity. The positive axes stay the default and every run reports the share the
-  negative ones hold. What is left is the same question for the ordination, whose figure can
-  only draw real axes.
+  negative ones hold. The same question for the ordination is closed without code, 2026-12-24
+  (decision 206): Lingoes' and Cailliez' constants were built and measured, and on Bray-Curtis
+  the negative share never reached 2 per cent, the corrected map ranked distances exactly as the
+  uncorrected one did, and the only thing that moved was the headline explained fraction, down
+  two to five points. Reporting the share is the honest handling; a constant hides it instead.
 - ~~Aggregate taxa to a rank~~ Done, 2026-12-23 (decision 154): `aggregate_rank`, reading the
   lineage a name carries. What is left is the other half, checking a name against a reference:
   it needs a copy of one (SILVA or GTDB), which is a download of gigabytes and a licence to
   read before anything else.
 - ~~A bias-corrected taxon test~~ Done, 2026-12-23 (decision 134): `taxon_test:
   bias_corrected`, the median-estimator form of ANCOM-BC, and 2026-12-24 (decision 195) for
-  covariates and more than two groups, which carry the fraction per sample. What is left is the
-  published three-component mixture for the same quantity, which would be the first estimate
-  here not to assume most taxa held still.
+  covariates and more than two groups, which carry the fraction per sample. The published
+  three-component mixture for the same quantity is closed without code, 2026-12-24 (decision
+  201): it was built and measured against the median on planted cohorts, and it is better on
+  one case, worse on two, and collapses with the median once a majority of the community has
+  moved. That last case is unidentifiable rather than badly estimated, so nothing of this shape
+  will fix it.
 - ~~ALDEx2's Monte Carlo over the Dirichlet posterior~~ Done, 2026-12-23 (decision 166):
   `taxon_test: monte_carlo`, with covariates since decision 174, which fits the adjusted model
   inside every draw, and more than two groups since decision 187, which runs the one-way test
@@ -128,17 +141,23 @@ synthetic-only any more except the generators, which stay for testing.
   the test it follows. The cheaper summary of the draws is closed without code (decision 191):
   128 draws is 10.8 seconds on 300 samples by 2,000 taxa and under a second on an ordinary
   cohort, and the taxa called are the same from 16 draws upward. ALDEx2's effect size is now reported (decision 171) with the
-  5th and 95th percentiles of its own spread across the draws (decision 186). What is left
-  there is separating the two things that span holds, the drawn composition and the random
-  pairing, which would mean pairing every sample with every other inside each draw.
+  5th and 95th percentiles of its own spread across the draws (decision 186). The two things
+  that span holds are separated too, 2026-12-24 (decision 213): `separation_pairing:
+  exhaustive` pairs every sample with every other, which halves the span and leaves the
+  separation where it was, so about half of it was the pairing. Offered up to fifty samples a
+  group, since the work is every pair times every taxon times every draw.
 
 ## Compound engine, further work
 
-- Standardise structures before analysis: strip salts and solvates, normalise charges and pick a
-  tautomer, so that two records of the same compound cannot be counted as different structures.
-- Consider the vendor collection catalogues RDKit also ships (ZINC and the ChEMBL ones), which say
-  what a particular supplier would not sell rather than how a compound behaves. PAINS, BRENK and NIH
-  are applied now.
+- ~~Standardise structures before analysis~~ Done, 2026-12-22: `chem.standardise` strips salts
+  and solvates, neutralises charges and picks a canonical tautomer, the engine's `standardise`
+  config turns it off, and the validator warns where two records are the same structure once it
+  has run. This line was left unstruck by mistake until 2026-12-24.
+- ~~The vendor collection catalogues RDKit also ships~~ Done, 2026-12-24 (decision 210): ZINC and
+  six of the ChEMBL ones can be named in `alert_catalogues`, none of them on by default, and a run
+  that asks for one is told what share of a real library that kind of catalogue flags. CHEMBL_BMS
+  is not offered because it is the NIH set under another name, filter for filter. What is left is
+  a catalogue that is not in RDKit, which would mean carrying someone's substructure list.
 - Train an activity model where a dataset carries measured values, through the existing biomarker
   machinery, with fingerprints or descriptors as features and scaffold-grouped splits so that the
   evaluation cannot leak a scaffold between training and test.
@@ -160,11 +179,16 @@ synthetic-only any more except the generators, which stay for testing.
   `imaging.planes_are`.
 - ~~Measuring a time series as a time series~~ Done, 2026-12-23 (decision 139):
   `track_objects` follows each object from frame to frame and reports its speed, displacement
-  and straightness. What is left there is the harder half: following an object through a
-  crossing, which needs a prediction of where it was heading, and through a merge or a split,
-  which needs a decision about what the objects are. Neither should be added without data
-  whose answer is known, and the generator's discs pass through one another rather than
-  dividing.
+  and straightness. The crossing half is done, 2026-12-24 (decision 200):
+  `predict_motion` pairs objects by where their own speed would have carried them, which
+  halves the identities swapped where they travel straight and costs where they wander, so it
+  is asked for rather than assumed. A division is done too, 2026-12-24 (decision 204):
+  `follow_divisions` reads an object that became two, or two that became one, off the areas
+  and the parent's own width, and the generator divides discs so there is a planted answer to
+  check against. Every planted division came back and about one call in seven is something
+  else, which the run says. What is left is telling a division from two objects that touched
+  and parted, which position and area cannot do at all: it needs a stain that marks dividing
+  objects, or a model of what the objects are.
 - ~~Read NIfTI~~ Done, 2026-12-23 (decision 142): `.nii` and `.nii.gz`, with the scale taken
   from the voxel size only where the header states its unit, and a four-dimensional file
   refused rather than flattened. What is left is a time series as NIfTI, which needs a way to
@@ -176,9 +200,13 @@ synthetic-only any more except the generators, which stay for testing.
   `imaging.dicom_series` groups the files by series and orders the slices by where they sit,
   with the instance number and the file name as stated fallbacks. What is left is using the
   slice spacing for a measurement along the stack, which needs a reason to measure one.
-- ~~Read the pixels for burned-in text~~ Done, 2026-12-23 (decision 155). What is left is
-  text smaller than about fourteen pixels, which needs the strokes themselves rather than the
-  glyph shapes, and text at an angle, which no rule here looks for.
+- ~~Read the pixels for burned-in text~~ Done, 2026-12-23 (decision 155). Text smaller than
+  about twelve pixels is closed without code, 2026-12-24 (decision 205): measuring the stroke
+  instead of the hollowness changes nothing, because below that size the thresholded mask holds
+  only slivers of each glyph, and a word-level rule that does find text at eight pixels also
+  calls writing in four of eight galleries with none. A false alarm here refuses a DICOM, so
+  that trade is the wrong way round. What is left is text at an angle, which no rule here looks
+  for, and character recognition, which is a model rather than a rule.
 - ~~Correct one channel bleeding into another, and record exposure and gain~~ Done, 2026-12-23
   (decision 160): `bleed_matrix` unmixes the channels from a matrix measured on single-stain
   controls, `exposure_ms` and `gain` metadata columns are reported per image and divided out by
@@ -208,10 +236,14 @@ synthetic-only any more except the generators, which stay for testing.
   `nexus/engines/imaging/tiling.py` and `nexus measure-large-image`, two passes over overlapping
   tiles under the whole image's threshold. Measuring more than one channel in the same pass
   is done too (decision 188): `read_channels` reads the other channels of the same rectangle
-  and each object carries its mean in each. What is left is reading one plane of a pyramidal
-  or vendor file this way (the reader memory-maps an uncompressed TIFF), a stack stored with
-  the channels last, which is refused rather than transposed, and an object wider than the
-  margin, which is counted and reported rather than measured.
+  and each object carries its mean in each. An object wider than the margin is read again in a
+  window grown around it, 2026-12-24 (decision 207), which also found a part of a cut object
+  being reported as a whole one. A tiled, compressed or pyramidal TIFF is read through the file's
+  own tiles, 2026-12-24 (decision 209), at full resolution. What is left is the vendor formats,
+  which are not TIFF at all, and a crowd that a grown window divides somewhere
+  else, which is reported rather than measured where the division disagrees. A stack with the
+  channels last is read as one with them first, 2026-12-24 (decision 208), by asking the file
+  which axis holds the samples of a pixel.
 
 ## Research agent, further work
 
@@ -221,8 +253,11 @@ synthetic-only any more except the generators, which stay for testing.
   that appear in more than one repository by DOI.
 - ~~Read BibTeX and RIS exports, so a corpus assembled by hand can be registered.~~ Done,
   2026-12-23 (`nexus import-references`).
-- Use ORCID to tell authors apart where a repository gives one. Only a small share of authors have
-  one in PubMed, so it can add to full names but not replace them.
+- ~~Use ORCID to tell authors apart where a repository gives one~~ Done, 2026-12-24 (decision
+  215): `author_orcids` lines up with the author list and `record.people` prefers it, so two
+  people of one name stay two and one person spelled two ways is joined. It adds to full names
+  rather than replacing them, and the report says how much of the corpus it covers. What is left
+  is Europe PMC's and Crossref's own author identifiers, which come with those connectors.
 - ~~Count MeSH terms~~ Done, 2026-12-23 (decision 135). The parser is checked against a
   hand-written response; running it against the real service, on a corpus large enough to show
   the indexing lag, is still to do.
@@ -234,17 +269,17 @@ Complete the list at the end of `docs/SECURITY_REVIEW.md`.
 
 ## After API authentication (2026-12-22)
 
-The rest of the security review's list, in the order that matters: TLS from a reverse proxy, a
-database account without superuser rights, rate limits and a storage quota, an audit record of
-reads, and an independent review. Rate limiting is the next one worth doing in code; the others are
-deployment work that belongs on the machine NEXUS will actually run on.
+The rest of the security review's list. Rate limiting, the storage quota and the audit record are
+done and in `nexus/core/`. What is left is deployment work that belongs on the machine NEXUS will
+actually run on: TLS from a reverse proxy, a database account without superuser rights, and an
+independent review.
 
 ## Compound work after standardisation (2026-12-22)
 
-Standardisation is in place, so an activity model is the next compound step: the generator already
-writes a simulated activity column, and the engine ignores it. That needs a train/test split by
-scaffold rather than at random, which is the honest split for compounds, and the same model card and
-external validation path the biomarker engine uses.
+Standardisation is in place, and so is the activity model that followed it: `compound_activity`
+fits over folds that never split a scaffold, carries an applicability domain, writes a model card
+and has its own independent-set engine. What that engine still needs is a dataset with measured
+values rather than the generator's simulated column, which is the entry below.
 
 ## After the activity model (2026-12-22)
 
@@ -342,8 +377,10 @@ What is worth doing next, in order:
   search by simulation instead of spending half the events, and is now the default. An analytic
   distribution is in too, 2026-12-24 (decision 190): `break_search: approximate` reads Miller
   and Siegmund's approximation, which costs nothing and errs upward by about a factor of two.
-  What is left is running either on a real cohort with follow-up, and checking the
-  approximation below p=0.01, which the null cohorts measured here never reached.
+  The tail is checked too, 2026-12-24 (decision 203): 13,000 null cohorts take the simulated
+  p down to 0.002 and the bound holds the whole way, with the margin widening rather than
+  narrowing. What is left is running either on a real cohort with follow-up, and a null less
+  tidy than exponential times with independent censoring.
 - ~~Repeated samples from one subject are treated as separate people~~ Done, 2026-12-23
   (decision 146) for the hazard intervals, and 2026-12-24 (decision 193) for the feature
   screen, which turned out to need no fit at all: at a coefficient of zero the score residuals
@@ -371,9 +408,13 @@ What is worth doing next, in order:
 - A ring is drawn for three results. A fourth candidate is where a cohort's samples fall between
   groups and batches, but that is a question about balance between two variables and a stacked
   bar answers it better; it is left undrawn rather than drawn badly.
-- The entity index matches identifiers exactly, so a study whose expression data is probe-level
-  does not link to one that is symbol-level. Mapping between them needs the platform's own
-  annotation (GPL570 and the rest), registered as a reference dataset and stated in the link.
+- ~~The entity index matches identifiers exactly, so a study whose expression data is
+  probe-level does not link to one that is symbol-level~~ Done, 2026-12-24 (decision 202): a
+  probe-level run also indexes the genes its own dataset's annotation names for its probes,
+  and those rows say they rest on the annotation rather than on an identifier. What is left is
+  a dataset that carries no annotation, where there is still nothing to map with, and a probe
+  whose annotation names several genes, which is indexed under each of them because which one
+  carries the signal is not something an annotation can say.
 - ~~A note has no history~~ Done, 2026-12-24 (decision 185): `note_revisions` keeps the words
   each edit replaced. What is left is showing a difference between two revisions rather than
   the two texts, which is a rendering question and belongs to whatever displays them.

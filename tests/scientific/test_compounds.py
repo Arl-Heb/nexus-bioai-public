@@ -6,7 +6,15 @@ from pathlib import Path
 
 import pytest
 
-from nexus.chem import canonical_smiles, draw, fingerprint, parse, standardise, tanimoto
+from nexus.chem import (
+    canonical_smiles,
+    draw,
+    fingerprint,
+    parse,
+    standardise,
+    structural_alerts,
+    tanimoto,
+)
 from nexus.core.errors import InvalidInputError
 from nexus.datasets.compounds import Compound, load_compounds
 from nexus.datasets.manifest import (
@@ -105,6 +113,39 @@ def test_each_catalogue_is_named_beside_the_alert_it_raised() -> None:
     aspirin = describe(compound(ASPIRIN, "aspirin")).alerts
     assert {alert.catalogue for alert in aspirin} == {"BRENK"}
     assert [alert.name for alert in aspirin] == ["phenol_ester"]
+
+
+def test_a_screening_deck_catalogue_is_applied_only_when_it_is_asked_for() -> None:
+    """The deck catalogues are one organisation's policy, so they are never on by default."""
+    from rdkit import RDConfig
+
+    collection = Path(RDConfig.RDDataDir) / "NCI" / "first_5K.smi"
+    molecules = []
+    with collection.open() as handle:
+        for line in handle:
+            parts = line.split()
+            parsed = parse(parts[0]) if parts else None
+            if parsed is not None:
+                molecules.append(parsed)
+            if len(molecules) == 500:
+                break
+
+    def share(catalogues: list[str]) -> float:
+        flagged = sum(1 for item in molecules if structural_alerts(item, catalogues))
+        return flagged / len(molecules)
+
+    # Measured on a real and varied collection: the three applied by default already flag most
+    # of it, and the broadest deck catalogue flags more again on its own. A flag from one of
+    # these is a policy, not a fault, which is why they are opt-in and say so in the report.
+    assert 0.5 < share(["PAINS", "BRENK", "NIH"]) < 0.8
+    assert 0.5 < share(["CHEMBL_MLSMR"]) < 0.9
+    assert share(["ZINC"]) < 0.2
+
+    # RDKit's CHEMBL_BMS is the NIH set under another name, which is why it is not offered.
+    assert [structural_alerts(item, ["NIH"]) for item in molecules[:200]] == [
+        [("NIH", name) for _, name in structural_alerts(item, ["CHEMBL_BMS"])]
+        for item in molecules[:200]
+    ]
 
 
 def test_only_the_catalogues_asked_for_are_applied() -> None:

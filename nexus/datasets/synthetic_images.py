@@ -98,6 +98,21 @@ class SyntheticImageConfig(BaseModel):
         le=20,
         description="Random part of a step, in pixels: 0 makes every path a straight line",
     )
+    divide_at_frame: int = Field(
+        default=0,
+        ge=0,
+        le=50,
+        description=(
+            "Frame at which the first discs split in two, each daughter holding half the "
+            "parent's area and travelling beside it. 0 divides nothing."
+        ),
+    )
+    dividing_discs: int = Field(
+        default=0,
+        ge=0,
+        le=100,
+        description="How many of each image's discs divide at that frame",
+    )
 
 
 @dataclass(frozen=True)
@@ -110,6 +125,10 @@ class SyntheticImages:
     objects: dict[str, list[tuple[float, float, float]]] = field(default_factory=dict)
     # Per image, per disc: where its centre sat in each frame. Empty unless frames were drawn.
     tracks: dict[str, list[list[tuple[float, float]]]] = field(default_factory=dict)
+    # Per image, per disc: the frame its track starts at. All zero unless discs divided.
+    track_starts: dict[str, list[int]] = field(default_factory=dict)
+    # Per image: (frame, parent disc, daughter disc) for every division drawn.
+    divisions: dict[str, list[tuple[int, int, int]]] = field(default_factory=dict)
 
     def write(self, directory: Path) -> None:
         """One channel goes out as 16-bit PNG, several as TIFF, since PNG can't do 16-bit colour
@@ -233,35 +252,68 @@ def _series(
     NDArray[np.bool_],
     list[tuple[float, float, float]],
     list[list[tuple[float, float]]],
+    list[int],
+    list[tuple[int, int, int]],
 ]:
-    """A time series: the same discs drawn frame by frame, each moving at its own speed."""
+    """A time series: the same discs drawn frame by frame, each moving at its own speed.
+
+    Where the configuration asks for it, a disc divides into two of half its area travelling
+    beside one another, which is the one event a tracker cannot read from positions alone.
+    """
     discs = _place(config, count, generator)
-    angles = generator.uniform(0.0, 2.0 * np.pi, len(discs))
-    speeds = np.abs(generator.normal(config.step, config.step / 3.0, len(discs)))
+    angles = [float(value) for value in generator.uniform(0.0, 2.0 * np.pi, len(discs))]
+    drawn_speeds = np.abs(generator.normal(config.step, config.step / 3.0, len(discs)))
+    speeds = [float(value) for value in drawn_speeds]
     positions = [(row, column) for row, column, _ in discs]
+    radii = [radius for _, _, radius in discs]
+    alive = [True] * len(discs)
+    born = [0] * len(discs)
     tracks: list[list[tuple[float, float]]] = [[place] for place in positions]
+    divisions: list[tuple[int, int, int]] = []
     frames, masks = [], []
     for index in range(config.frames):
+        if index and index == config.divide_at_frame:
+            for parent in range(min(config.dividing_discs, len(discs))):
+                if not alive[parent]:
+                    continue
+                alive[parent] = False
+                row, column = positions[parent]
+                half = float(radii[parent] / np.sqrt(2.0))
+                across = angles[parent] + np.pi / 2.0
+                for side in (1.0, -1.0):
+                    offset = side * (half + 1.0)
+                    place = (row + offset * np.sin(across), column + offset * np.cos(across))
+                    positions.append(place)
+                    radii.append(half)
+                    # The daughters keep their parent's heading, so they stay beside one
+                    # another and drift apart rather than flying off in a single frame.
+                    angles.append(angles[parent] + side * 0.15)
+                    speeds.append(speeds[parent])
+                    alive.append(True)
+                    born.append(index)
+                    tracks.append([place])
+                    divisions.append((index, parent, len(tracks) - 1))
         if index:
-            moved = []
-            for (row, column), angle, speed in zip(positions, angles, speeds, strict=True):
+            for which, (place, angle, speed) in enumerate(
+                zip(positions, angles, speeds, strict=True)
+            ):
+                if not alive[which] or born[which] == index:
+                    continue
                 step = (
                     speed * np.sin(angle) + generator.normal(0.0, config.wander),
                     speed * np.cos(angle) + generator.normal(0.0, config.wander),
                 )
-                moved.append((row + step[0], column + step[1]))
-            positions = moved
-            for track, place in zip(tracks, positions, strict=True):
-                track.append(place)
+                positions[which] = (place[0] + step[0], place[1] + step[1])
+                tracks[which].append(positions[which])
         inside = [
             (row, column, radius)
-            for (row, column), (_, _, radius) in zip(positions, discs, strict=True)
-            if 0 <= row < config.size and 0 <= column < config.size
+            for which, ((row, column), radius) in enumerate(zip(positions, radii, strict=True))
+            if alive[which] and 0 <= row < config.size and 0 <= column < config.size
         ]
         plane, mask = _render(config, inside, generator, stain)
         frames.append(plane)
         masks.append(mask)
-    return np.stack(frames), np.stack(masks), discs, tracks
+    return np.stack(frames), np.stack(masks), discs, tracks, born, divisions
 
 
 def generate_images(config: SyntheticImageConfig) -> SyntheticImages:
@@ -269,6 +321,8 @@ def generate_images(config: SyntheticImageConfig) -> SyntheticImages:
     generator = np.random.default_rng(config.seed)
     planes, masks, objects, rows = {}, {}, {}, []
     tracks: dict[str, list[list[tuple[float, float]]]] = {}
+    starts: dict[str, list[int]] = {}
+    divisions: dict[str, list[tuple[int, int, int]]] = {}
     for index in range(config.images):
         affected = index % 2 == 1
         expected = config.objects + (config.extra_objects if affected else 0)
@@ -286,8 +340,10 @@ def generate_images(config: SyntheticImageConfig) -> SyntheticImages:
             else 0.0
         )
         if stacked:
-            plane, mask, drawn, path = _series(config, count, generator, min(stain, 1.0))
-            tracks[name] = path
+            plane, mask, drawn, path, born, divided = _series(
+                config, count, generator, min(stain, 1.0)
+            )
+            tracks[name], starts[name], divisions[name] = path, born, divided
         else:
             plane, mask, drawn = _draw(config, count, generator, min(stain, 1.0))
         planes[name], masks[name], objects[name] = plane, mask, drawn
@@ -329,4 +385,6 @@ def generate_images(config: SyntheticImageConfig) -> SyntheticImages:
             ManifestFile(name=METADATA_NAME, role=FileRole.SAMPLE_METADATA),
         ],
     )
-    return SyntheticImages(manifest, planes, pd.DataFrame(rows), masks, objects, tracks)
+    return SyntheticImages(
+        manifest, planes, pd.DataFrame(rows), masks, objects, tracks, starts, divisions
+    )

@@ -16,6 +16,7 @@ from nexus.datasets.taxonomy import aggregate
 from nexus.engines.base import EngineConfig, EngineInputs, EngineOutput
 from nexus.engines.linearmodel import design_matrix, effect_table
 from nexus.engines.microbiome.analysis import (
+    EXHAUSTIVE_PAIRS,
     added_term,
     bias_corrected,
     bias_corrected_model,
@@ -122,9 +123,11 @@ LIMITATIONS = [
     "planted differences where the plain centred log-ratio test recovered 41, and the draws "
     "that cost it those findings are the honest ones.",
     "The separation reported beside each taxon of a Monte Carlo test carries a span from the "
-    "draws, and that span is not a confidence interval: it holds both the uncertainty of the "
-    "drawn composition and the randomness of pairing samples across the groups. Read it as "
-    "how firm the number is, not as where the population's separation lies.",
+    "draws, and that span is not a confidence interval. With samples paired at random across "
+    "the groups, as ALDEx2 pairs them, it holds the randomness of that pairing as well as the "
+    "uncertainty of the drawn composition; pairing every sample with every other leaves the "
+    "composition alone in it, and halves it. Read it as how firm the number is, not as where "
+    "the population's separation lies.",
     "The centred log-ratio replaces zeros with half a read, which is a choice, not a "
     "measurement. Taxa that are absent from most samples are affected by it most.",
     "Rarefaction throws reads away and adds its own randomness, so alpha diversity changes a "
@@ -147,9 +150,9 @@ LIMITATIONS = [
     "the time between them or the order they were taken in, and with a crossover it assumes "
     "nothing carried over from the first condition into the second.",
     "Over more than two conditions the repeated-measures test asks only whether the conditions "
-    "differ at all, and the follow-up says which pairs. Nothing here uses the order the "
-    "conditions were measured in, so a trend over time and a difference between treatments look "
-    "the same to it, and a carry-over from one condition into the next is not modelled.",
+    "differ at all, and the follow-up says which pairs. The order they were measured in is used "
+    "only where the run says the groups are named in that order, and a carry-over from one "
+    "condition into the next is not modelled either way.",
 ]
 
 
@@ -840,6 +843,14 @@ def _complete_subjects(
     return counts[keep], groups[keep], missing
 
 
+def _condition_order(config: MicrobiomeConfig, named: Sequence[str]) -> list[int] | None:
+    """Where each condition sits in the frames, in the order it was measured."""
+    if not config.condition_order:
+        return None
+    places = {str(name): index for index, name in enumerate(named)}
+    return [places[name] for name in config.condition_order]
+
+
 def _paired_frames(
     values: pd.DataFrame, subjects: pd.Series, groups: pd.Series, levels: Sequence[str]
 ) -> dict[str, pd.DataFrame]:
@@ -1170,7 +1181,8 @@ class MicrobiomeEngine:
             across_conditions: dict[str, dict[str, float]] = {}
             if len(config.groups) > 2:
                 table = repeated_measures(
-                    [per_subject[name][list(metrics)] for name in config.groups]
+                    [per_subject[name][list(metrics)] for name in config.groups],
+                    order=_condition_order(config, config.groups),
                 )
                 across_conditions = {
                     column: dict(
@@ -1389,11 +1401,29 @@ class MicrobiomeEngine:
                 else:
                     unit_counts = compared.loc[unit_clr.index, tested]
                 by_count = {name: unit_counts[unit_groups == name] for name in config.groups}
+                pairs = len(by_count[config.groups[0]]) * len(by_count[config.groups[1]])
+                exhaustive = config.separation_pairing == "exhaustive" and pairs <= EXHAUSTIVE_PAIRS
+                if config.separation_pairing == "exhaustive" and not exhaustive:
+                    reading.append(
+                        f"The two groups make {pairs} cross-group pairs, more than the "
+                        f"{EXHAUSTIVE_PAIRS} the exhaustive separation will take on, so samples "
+                        "were paired at random as usual. The spread reported across the draws "
+                        "then holds that pairing as well as the drawn composition."
+                    )
+                if exhaustive:
+                    reading.append(
+                        f"The separation paired every one of the {pairs} cross-group pairs "
+                        "rather than sampling them, so the spread reported across the draws "
+                        "holds the drawn composition alone. On generated cohorts that spread is "
+                        "about half the one a sampled pairing gives, while the separation "
+                        "itself is the same."
+                    )
                 results = monte_carlo_clr(
                     by_count[config.groups[0]],
                     by_count[config.groups[1]],
                     draws=config.monte_carlo_draws,
                     seed=config.seed,
+                    pairing="exhaustive" if exhaustive else "sampled",
                 )
                 if len(config.groups) > 2:
                     # More than two groups: one-way test in the same draws. No separation, as it
@@ -1461,7 +1491,9 @@ class MicrobiomeEngine:
             elif corrected_across is not None:
                 across = corrected_across
             elif paired_design and subjects is not None:
-                across = repeated_measures(list(by_group.values()))
+                across = repeated_measures(
+                    list(by_group.values()), order=_condition_order(config, list(by_group))
+                )
             else:
                 across = one_way(list(by_group.values()))
             spare = [
@@ -1485,6 +1517,11 @@ class MicrobiomeEngine:
                 if "explained_fraction" in row
                 else None,
                 sphericity_epsilon=float(row["epsilon"]) if "epsilon" in row else None,
+                trend_p_value=float(row["trend_p_value"]) if "trend_p_value" in row else None,
+                trend_fraction=float(row["trend_fraction"]) if "trend_fraction" in row else None,
+                beyond_trend_p_value=(
+                    float(row["beyond_trend_p_value"]) if "beyond_trend_p_value" in row else None
+                ),
                 draw_spread=float(row["draw_spread"]) if "draw_spread" in row else None,
                 explained_spread=(
                     float(row["explained_spread"]) if "explained_spread" in row else None
@@ -1622,6 +1659,26 @@ class MicrobiomeEngine:
                 )
             )
         found = [item for item in differences if item.q_value < _SIGNIFICANT]
+        if config.condition_order:
+            along = [
+                item
+                for item in found
+                if item.trend_p_value is not None and item.trend_p_value < _SIGNIFICANT
+            ]
+            beyond = [
+                item
+                for item in found
+                if item.beyond_trend_p_value is not None
+                and item.beyond_trend_p_value < _SIGNIFICANT
+            ]
+            warnings.append(
+                f"Of the {len(found)} taxa that differ between the conditions, {len(along)} move "
+                f"steadily along the order they were measured in and {len(beyond)} differ by more "
+                "than that line. A steady move is what a drift with time looks like as well as "
+                "what a dose does, and the order "
+                + " then ".join(config.condition_order)
+                + " is this run's assertion, not something the counts carry."
+            )
         suspect = [item for item in found if item.reported_contaminant]
         if suspect:
             share = float(
@@ -1821,7 +1878,16 @@ class MicrobiomeEngine:
                             "repeated-measures analysis of variance over "
                             f"{len(config.groups)} conditions measured in the same subjects, "
                             "Greenhouse-Geisser corrected, with "
-                            f"{config.groups[0]} and {config.groups[1]} also described side by side"
+                            f"{config.groups[0]} and {config.groups[1]} also described side by "
+                            "side"
+                            + (
+                                ", and the difference split into a trend along the order "
+                                + " then ".join(config.condition_order)
+                                + ", tested as a contrast, and what is left of the difference "
+                                "beyond that line"
+                                if config.condition_order
+                                else ""
+                            )
                         )
                         if paired_design
                         else f"one-way analysis of variance over {len(config.groups)} groups, with "

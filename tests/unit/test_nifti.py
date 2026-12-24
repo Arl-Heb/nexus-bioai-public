@@ -137,3 +137,30 @@ def test_a_moment_the_file_does_not_hold_is_refused(tmp_path: Path) -> None:
     assert read.volume is None
     assert [code for code, _ in read.errors] == ["unsupported_shape"]
     assert "numbered 0 to 3" in read.errors[0][1]
+
+
+def test_a_signed_volume_is_scaled_over_its_own_type_rather_than_its_data(tmp_path: Path) -> None:
+    """Which is how CT arrives. Scaling over the data's own range would make two scans of the same
+    machine incomparable."""
+    data = np.zeros((8, 8, 2), dtype=np.int16)
+    data[0, 0, 0] = np.iinfo(np.int16).min
+    data[1, 1, 0] = 0
+    data[2, 2, 0] = np.iinfo(np.int16).max
+    _volume(tmp_path / "s.nii", (8, 8, 2), dtype=np.int16, values=data)
+    read = read_nifti(tmp_path / "s.nii", "s.nii")
+
+    assert not read.errors
+    assert read.volume is not None
+    pixels = read.volume.planes[0]
+    assert pixels[0, 0] == pytest.approx(0.0)
+    assert pixels[1, 1] == pytest.approx(0.5, abs=1e-4)
+    assert pixels[2, 2] == pytest.approx(1.0)
+    # The empty voxels are zero in the file, so they sit in the middle, not at the bottom.
+    assert pixels[5, 5] == pytest.approx(0.5, abs=1e-4)
+
+
+def test_a_volume_of_five_dimensions_is_refused(tmp_path: Path) -> None:
+    _volume(tmp_path / "five.nii", (4, 4, 2, 2, 2))
+    read = read_nifti(tmp_path / "five.nii", "five.nii")
+    assert [code for code, _ in read.errors] == ["unsupported_shape"]
+    assert "neither a plane, a stack of planes nor a series of stacks" in read.errors[0][1]

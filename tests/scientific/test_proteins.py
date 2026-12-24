@@ -220,3 +220,29 @@ def test_a_run_carries_what_the_reading_noticed(tmp_path: Path) -> None:
     result = output.result
     assert isinstance(result, ProteinResult)
     assert any("repeat another one under a different name" in notice for notice in result.warnings)
+
+
+def test_the_sequence_report_carries_what_the_run_measured(tmp_path: Path) -> None:
+    """The last engine report nothing had rendered in a test."""
+    data = generate_proteins(SyntheticProteinConfig())
+    data.write(tmp_path)
+    inputs = EngineInputs(data.manifest, {FASTA_NAME: tmp_path / FASTA_NAME})
+    output = ProteinSequenceEngine().run(ProteinConfig(), inputs)
+    result = ProteinResult.model_validate(output.result.model_dump())
+    report = ProteinSequenceEngine().render_report(
+        output.result.model_dump(),
+        data.manifest,
+        {
+            "run_id": "11111111-1111-4111-8111-111111111111",
+            "dataset": {"version": 1, "files": [{"name": FASTA_NAME, "sha256": "a" * 64}]},
+            "code": {"version": "0.1.0", "git_commit": None, "uncommitted_changes": False},
+            "environment": {"python": "3.12.3", "platform": "linux", "packages": {}},
+            "config": {},
+        },
+    )
+    assert f"{result.sequence_count}" in report
+    assert "## Limitations" in report
+    for limitation in result.limitations:
+        assert limitation in report
+    first = result.descriptors[0]
+    assert first.identifier in report

@@ -26,6 +26,26 @@ class MicrobiomeConfig(EngineConfig):
             "a crossover or a before-and-after study, and needs the subject column"
         ),
     )
+    separation_pairing: Literal["sampled", "exhaustive"] = Field(
+        default="sampled",
+        description=(
+            "How the drawn test's separation pairs samples across the groups. sampled is what "
+            "ALDEx2 does; exhaustive takes every pair, which leaves the spread across the draws "
+            "holding the drawn composition alone instead of the pairing as well. Exhaustive is "
+            "for small cohorts: past a few thousand pairs the run says so and samples instead."
+        ),
+    )
+    condition_order: list[str] = Field(
+        default_factory=list,
+        description=(
+            "The conditions of a paired design over three or more of them, in the order they "
+            "were measured. Given, the difference between them is split into a trend along "
+            "that order and whatever is left of it, which is the only way a drift with time "
+            "can be told from a difference between treatments. Nothing in the counts carries "
+            "the order, which is why it is named here rather than taken from how the groups "
+            "happen to be listed."
+        ),
+    )
     subject_column: str | None = Field(
         default=None,
         description=(
@@ -71,6 +91,15 @@ class MicrobiomeConfig(EngineConfig):
             raise ValueError("a group may be named only once")
         if self.design == "paired" and self.subject_column is None:
             raise ValueError("a paired design needs 'subject_column' to pair the samples")
+        if self.condition_order:
+            if self.design != "paired" or len(self.groups) < 3:
+                raise ValueError(
+                    "'condition_order' describes a paired design over three or more conditions"
+                )
+            if sorted(self.condition_order) != sorted(self.groups):
+                raise ValueError(
+                    "'condition_order' has to name every group of the run exactly once"
+                )
         if self.categorical_covariates or self.numeric_covariates:
             if self.additional_groups or self.design == "paired":
                 raise ValueError(
@@ -553,6 +582,24 @@ class TaxonDifference(BaseModel):
             "compared: 1 where the differences between conditions vary alike, lower where "
             "they do not and the degrees of freedom were cut for it"
         ),
+    )
+    trend_p_value: float | None = Field(
+        default=None,
+        description=(
+            "Whether the taxon moves steadily along the order the conditions were measured in, "
+            "where the run said that order is meaningful. Present only then"
+        ),
+    )
+    trend_fraction: float | None = Field(
+        default=None,
+        description=(
+            "Share of the difference between the conditions that a straight line along their "
+            "order accounts for"
+        ),
+    )
+    beyond_trend_p_value: float | None = Field(
+        default=None,
+        description="Whether the conditions differ by more than that straight line",
     )
     p_value: float
     q_value: float

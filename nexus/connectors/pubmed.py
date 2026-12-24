@@ -170,11 +170,23 @@ def _doi(article: Any) -> str:  # noqa: ANN401 - an XML element
     return ""
 
 
+def _orcid(author: Any) -> str:  # noqa: ANN401 - an XML element
+    """PubMed writes it as a bare id, with hyphens or without, or as a URL."""
+    for identifier in author.findall("./Identifier"):
+        if (identifier.get("Source") or "").strip().upper() != "ORCID":
+            continue
+        digits = re.sub(r"[^0-9X]", "", (identifier.text or "").upper())
+        if len(digits) != 16:
+            continue
+        return "-".join(digits[index : index + 4] for index in range(0, 16, 4))
+    return ""
+
+
 def _authors(article: Any) -> dict[str, str]:  # noqa: ANN401 - an XML element
-    """Twice: with initials, and with full names to tell people apart. Editors are listed separately
-    in books.
+    """Three ways: initials, full names, and an ORCID where the author gave one. Editors are listed
+    separately in books.
     """
-    names, full_names = [], []
+    names, full_names, orcids = [], [], []
     for author in article.findall("./AuthorList/Author"):
         last = _text(author, "LastName")
         initials = _text(author, "Initials")
@@ -186,9 +198,14 @@ def _authors(article: Any) -> dict[str, str]:  # noqa: ANN401 - an XML element
         elif collective:
             names.append(collective)
             full_names.append(collective)
+        else:
+            continue
+        orcids.append(_orcid(author))
     return {
         "authors": AUTHOR_SEPARATOR.join(names),
         "author_full_names": AUTHOR_SEPARATOR.join(full_names),
+        # Left out entirely when nobody gave one, so a column of separators is not written.
+        "author_orcids": AUTHOR_SEPARATOR.join(orcids) if any(orcids) else "",
     }
 
 
@@ -317,7 +334,9 @@ def fetch(query: PubMedQuery, client: httpx.Client | None = None) -> FetchedReco
             "or the service may be refusing requests."
         )
     skipped = len(identifiers) - len(rows)
-    table = pd.DataFrame(rows, columns=_COLUMNS)
+    # Every branch of the parser fills every column today. The guard is here so that one which
+    # stops doing so writes an empty cell rather than the text "nan".
+    table = pd.DataFrame(rows, columns=_COLUMNS).fillna("")
     manifest = DatasetManifest(
         dataset_id=query.dataset_id,
         name=f"PubMed records for {query.term}",

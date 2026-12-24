@@ -1,7 +1,7 @@
 """Notes kept beside a project and its runs."""
 
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -38,7 +38,11 @@ def test_a_note_is_written_read_edited_and_removed(client: TestClient) -> None:
     note = written.json()
     assert note["run_id"] is None
     assert note["pinned_figure"] is None
-    assert _moment(note["created_at"]) == _moment(note["updated_at"])
+    # Both default to clock_timestamp(), which is read again for each column, so a fresh note
+    # can carry two stamps a few microseconds apart. What matters is that it has not been
+    # edited, not that one INSERT took no time at all.
+    assert _moment(note["updated_at"]) - _moment(note["created_at"]) < timedelta(seconds=1)
+    assert _moment(note["updated_at"]) >= _moment(note["created_at"])
 
     listed = client.get("/api/v1/notes", params={"project_id": project}).json()
     assert [item["id"] for item in listed["items"]] == [note["id"]]

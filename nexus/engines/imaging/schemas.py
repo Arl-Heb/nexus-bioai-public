@@ -68,6 +68,26 @@ class ImagingConfig(EngineConfig):
             "same object. Too large links strangers, too small breaks a track in two."
         ),
     )
+    predict_motion: bool = Field(
+        default=False,
+        description=(
+            "Look for an object where its own speed and direction would have carried it, "
+            "rather than where it was. It halves the identities swapped where objects travel "
+            "straight and fast, and makes things worse where they wander: on generated series "
+            "at 8 pixels a frame it cut swaps from 20 to 9, and on a random walk it raised "
+            "them from 39 to 57 and broke the tracks into half as many pieces again."
+        ),
+    )
+    follow_divisions: bool = Field(
+        default=False,
+        description=(
+            "Where an object became two, or two became one, and their areas agree, record it "
+            "on the tracks involved instead of simply ending one and starting another. On "
+            "generated series every planted division came back, with about one call in seven "
+            "being something else: usually an object lost and found again, sometimes two that "
+            "touched and parted. It is a reading of the pixels, not of biology."
+        ),
+    )
     normalise_exposure: bool = Field(
         default=False,
         description=(
@@ -234,6 +254,20 @@ class ObjectTrack(BaseModel):
     )
     rows: list[float] = Field(description="Centre row in each frame it was seen in")
     columns: list[float] = Field(description="Centre column in each frame it was seen in")
+    parent: int | None = Field(
+        default=None,
+        description=(
+            "The track in the same image this one appeared out of, where an object became two "
+            "and the areas agree. Only set where divisions were followed."
+        ),
+    )
+    merged_into: int | None = Field(
+        default=None,
+        description=(
+            "The track in the same image this one ran into, where two objects became one and "
+            "the areas agree. Only set where divisions were followed."
+        ),
+    )
 
 
 class ImagingResult(BaseModel):
@@ -266,6 +300,12 @@ class ImagingResult(BaseModel):
         default=0, description="Images whose frames were followed from one to the next"
     )
     track_count: int = Field(default=0, description="Tracks found, before the reporting cap")
+    divisions_seen: int = Field(
+        default=0, description="Tracks that began where another object divided, across every series"
+    )
+    joins_seen: int = Field(
+        default=0, description="Tracks that ended by running into another object"
+    )
     maximum_step_px: float | None = Field(
         default=None, description="The step a link was allowed, where tracking ran"
     )

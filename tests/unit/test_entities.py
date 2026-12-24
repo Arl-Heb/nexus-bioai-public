@@ -1,8 +1,17 @@
 """What a run's result names, read without a database."""
 
+import csv
+from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
-from nexus.entities.extract import PER_RUN_LIMIT, entities_in
+from nexus.datasets.features import MULTIPLE
+from nexus.datasets.manifest import FileRole, ManifestFile
+from nexus.datasets.synthetic import SyntheticDataset
+from nexus.engines.base import EngineInputs
+from nexus.entities.extract import PER_RUN_LIMIT, entities_in, genes_behind
+from nexus.experiments.models import AnalysisRun
+from nexus.experiments.worker import Worker
 
 
 def test_a_biomarker_run_names_the_genes_it_found_and_not_the_ones_it_tested() -> None:
@@ -111,3 +120,96 @@ def test_a_run_that_names_a_table_is_cut_to_what_it_ranked_highest() -> None:
 
     assert len(found) == PER_RUN_LIMIT
     assert found[0].entity_id == "GENE0"
+
+
+def test_a_probe_run_also_names_the_genes_its_platform_says_it_measured() -> None:
+    """A probe identifier and a gene symbol are different strings, so without this a probe-level
+    study and a gene-level one share nothing.
+    """
+    found = entities_in(
+        "biomarker_discovery",
+        {
+            "differential": {
+                "features": [
+                    {"feature_id": "202436_s_at", "q_value": 0.001},
+                    {"feature_id": "206561_s_at", "q_value": 0.002},
+                    {"feature_id": "1552257_a_at", "q_value": 0.003},
+                    {"feature_id": "AFFX-BioB-5_at", "q_value": 0.004},
+                ]
+            }
+        },
+    )
+
+    through = genes_behind(
+        found,
+        {
+            "202436_s_at": "CYP1B1",
+            "206561_s_at": "AKR1B10 /// 1646",
+            "1552257_a_at": "",
+            # A probe the run never named is not indexed because it is in the annotation.
+            "209498_at": "CEACAM1",
+        },
+    )
+
+    named = {item.entity_id: item for item in through}
+    assert set(named) == {"CYP1B1", "AKR1B10", "1646"}
+    assert all(item.kind == "gene" for item in through)
+    # The role says both what the run found and what it was measuring, since the gene is the
+    # annotation's reading of the probe and not the run's own finding.
+    assert named["CYP1B1"].role == "differs between the groups, measured as 202436_s_at"
+    assert named["CYP1B1"].rank == found[0].rank
+
+
+def test_a_gene_the_run_named_itself_is_not_indexed_twice() -> None:
+    found = entities_in(
+        "biomarker_discovery",
+        {"differential": {"features": [{"feature_id": "CYP1B1", "q_value": 0.001}]}},
+    )
+
+    assert genes_behind(found, {"CYP1B1": "CYP1B1"}) == []
+    assert genes_behind(found, {}) == []
+
+
+def test_only_genes_are_looked_up_in_an_annotation() -> None:
+    found = entities_in(
+        "microbiome_profile", {"differences": [{"taxon_id": "Lactobacillus", "q_value": 0.01}]}
+    )
+
+    assert genes_behind(found, {"Lactobacillus": "LCT"}) == []
+
+
+def test_the_worker_reads_the_mapping_the_dataset_carries(
+    small_dataset: SyntheticDataset, tmp_path: Path
+) -> None:
+    annotation = tmp_path / "features.csv"
+    with annotation.open("w", encoding="utf-8", newline="") as handle:
+        rows = csv.writer(handle, lineterminator="\n")
+        rows.writerow(["feature_id", "gene_symbol", "gene_id"])
+        for index, name in enumerate(small_dataset.counts.columns):
+            rows.writerow([name, f"GENE_{index}", str(1000 + index)])
+    manifest = small_dataset.manifest.model_copy(
+        update={
+            "files": [
+                *small_dataset.manifest.files,
+                ManifestFile(name="features.csv", role=FileRole.FEATURE_ANNOTATION),
+            ]
+        }
+    )
+    inputs = EngineInputs(manifest=manifest, files={"features.csv": annotation})
+    worker = Worker.__new__(Worker)
+    probe = str(small_dataset.counts.columns[0])
+
+    mapping = worker._gene_annotation(_run({}), manifest, inputs)
+
+    assert mapping is not None
+    # Both names the annotation gives, because a study in gene symbols and a study in Entrez ids
+    # are both studies in genes.
+    assert mapping[probe] == f"GENE_0{MULTIPLE}1000"
+    # A run that already worked in genes has nothing to look up.
+    assert worker._gene_annotation(_run({"feature_space": "gene_symbol"}), manifest, inputs) is None
+    # Nor has a dataset that carries no annotation.
+    assert worker._gene_annotation(_run({}), small_dataset.manifest, inputs) is None
+
+
+def _run(config: dict[str, Any]) -> AnalysisRun:
+    return AnalysisRun(id=uuid4(), kind="biomarker_discovery", config=config)

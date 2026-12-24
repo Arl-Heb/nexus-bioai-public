@@ -184,13 +184,27 @@ def bulk_tanimoto(query: Fingerprint, others: list[Fingerprint]) -> list[float]:
 
 
 # PAINS is assay interference, BRENK is poor starting points, NIH is reactive or unwanted groups.
-AlertCatalogue = Literal["PAINS", "BRENK", "NIH"]
+# The rest are the screening-deck rules of one organisation each, applied only when a run asks
+# for them. RDKit's CHEMBL_BMS is the NIH set under another name, filter for filter, so it is
+# deliberately not offered: a run naming both would count the same alerts twice.
+AlertCatalogue = Literal[
+    "PAINS",
+    "BRENK",
+    "NIH",
+    "ZINC",
+    "CHEMBL_Glaxo",
+    "CHEMBL_Inpharmatica",
+    "CHEMBL_LINT",
+    "CHEMBL_MLSMR",
+    "CHEMBL_SureChEMBL",
+]
 ALERT_CATALOGUES: tuple[AlertCatalogue, ...] = ("PAINS", "BRENK", "NIH")
+"""Applied unless a run says otherwise. The others are a deck policy rather than chemistry."""
 _CATALOGUES: dict[str, FilterCatalog] = {}
 
 
 def _catalogue(name: str) -> FilterCatalog:
-    """Cached, because building all three takes about a second."""
+    """Cached, because building a catalogue takes the better part of a second."""
     if name not in _CATALOGUES:
         parameters = FilterCatalogParams()
         parameters.AddCatalog(getattr(FilterCatalogParams.FilterCatalogs, name))

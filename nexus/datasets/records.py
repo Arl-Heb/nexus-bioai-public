@@ -3,6 +3,7 @@
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from itertools import zip_longest
 from pathlib import Path
 from typing import Literal
 
@@ -20,6 +21,7 @@ OPTIONAL_COLUMNS = (
     "journal",
     "authors",
     "author_full_names",
+    "author_orcids",
     "doi",
     "abstract",
     "keywords",
@@ -53,6 +55,9 @@ class LiteratureRecord:
     authors: tuple[str, ...] = ()
     # The same people with given names in full, where the repository has them.
     author_full_names: tuple[str, ...] = ()
+    # An ORCID for each author in the same order, blank where there is none. Only a small share of
+    # PubMed authors have one, so this adds to the names rather than replacing them.
+    author_orcids: tuple[str, ...] = ()
     doi: str = ""
     abstract: str = ""
     keywords: tuple[str, ...] = ()
@@ -64,8 +69,19 @@ class LiteratureRecord:
 
     @property
     def people(self) -> tuple[str, ...]:
-        """Full names if we have them; lots of people share initials."""
-        return self.author_full_names or self.authors
+        """One handle per author, for telling them apart between records.
+
+        An ORCID where the author gave one: two people of the same name then stay two people, and
+        one person spelled two ways stays one. Otherwise the full name, because plenty of people
+        share initials.
+        """
+        names = self.author_full_names or self.authors
+        if not self.author_orcids:
+            return names
+        return tuple(
+            f"orcid:{orcid}" if orcid else name
+            for name, orcid in zip_longest(names, self.author_orcids[: len(names)], fillvalue="")
+        )
 
     @property
     def text(self) -> str:
@@ -99,8 +115,15 @@ def _read(path: Path, name: str, check: RecordCheck) -> pd.DataFrame | None:
     return table
 
 
-def _split(value: object) -> tuple[str, ...]:
-    return tuple(part.strip() for part in str(value).split(AUTHOR_SEPARATOR) if part.strip())
+def _split(value: object, *, keep_blanks: bool = False) -> tuple[str, ...]:
+    """Blanks are kept for a column that lines up with another, such as the ORCIDs."""
+    if value is None or (isinstance(value, float) and value != value):
+        return ()
+    text = str(value)
+    if not text.strip():
+        return ()
+    parts = [part.strip() for part in text.split(AUTHOR_SEPARATOR)]
+    return tuple(parts) if keep_blanks else tuple(part for part in parts if part)
 
 
 def _parse_rows(table: pd.DataFrame, check: RecordCheck) -> list[LiteratureRecord]:
@@ -125,6 +148,7 @@ def _parse_rows(table: pd.DataFrame, check: RecordCheck) -> list[LiteratureRecor
                 journal=str(row.get("journal", "")).strip(),
                 authors=_split(row.get("authors", "")),
                 author_full_names=_split(row.get("author_full_names", "")),
+                author_orcids=_split(row.get("author_orcids", ""), keep_blanks=True),
                 doi=str(row.get("doi", "")).strip(),
                 abstract=str(row.get("abstract", "")).strip(),
                 keywords=_split(row.get("keywords", "")),

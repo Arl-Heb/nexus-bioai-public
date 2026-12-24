@@ -265,7 +265,7 @@ def test_measure_large_image_reads_a_plate_in_tiles(
     )
 
     printed = capsys.readouterr().out
-    assert "700 x 700 pixels read in 9 tiles" in printed
+    assert "700 x 700 pixels, memory-mapped, measured in 9 tiles" in printed
     assert f"{planted} objects found" in printed
     written = pd.read_csv(objects)
     assert len(written) == planted

@@ -53,7 +53,17 @@ _CATALOGUE_MEANING = {
     "PAINS": "These substructures often interfere with an assay rather than binding a target.",
     "BRENK": "These fragments make a poor starting point for a lead, being reactive or unstable.",
     "NIH": "These groups are reactive or otherwise unwanted in a screening collection.",
+    "ZINC": "A supplier would not sell these, mostly for being reactive. It is a purchasing "
+    "policy rather than a statement about the chemistry.",
+    "CHEMBL_Glaxo": "Glaxo's own hard filters for a screening collection.",
+    "CHEMBL_Inpharmatica": "Inpharmatica's screening filters, which are broad: they flag about "
+    "two in five of an ordinary library.",
+    "CHEMBL_LINT": "Pfizer's LINT filters for a screening collection.",
+    "CHEMBL_MLSMR": "The NIH repository's filters, the broadest of these: they flag about two "
+    "in three of an ordinary library.",
+    "CHEMBL_SureChEMBL": "The filters SureChEMBL applies to patent chemistry.",
 }
+_DEFAULT_CATALOGUES = ("PAINS", "BRENK", "NIH")
 LIMITATIONS = [
     "Every number here is computed from the structure as drawn. Nothing was measured, and no "
     "compound here was tested in any assay.",
@@ -239,6 +249,16 @@ class CompoundEngine:
                     f"{count.catalogue} alerts on {count.compounds} of {len(compounds)} compounds, "
                     f"from {count.alerts} of its filters. {_CATALOGUE_MEANING[count.catalogue]}"
                 )
+        chosen_decks = [name for name in config.alert_catalogues if name not in _DEFAULT_CATALOGUES]
+        if chosen_decks:
+            warnings.append(
+                "This run applied "
+                + " and ".join(chosen_decks)
+                + ", which are the screening or purchasing rules of one organisation each. "
+                "Measured on 2,000 compounds of the NCI collection, catalogues of that kind "
+                "flag between a tenth and two thirds of the library on their own, so an alert "
+                "from one is that organisation's policy and not a fault in the compound."
+            )
         if standardisation.merged_groups:
             warnings.append(
                 f"{len(standardisation.merged_groups)} groups of compounds are the same structure "

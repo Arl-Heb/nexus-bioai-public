@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Annotated
 from uuid import UUID
 
@@ -32,24 +32,16 @@ from apps.api.schemas import (
 )
 from nexus.core.errors import NotFoundError, StorageError, ToolUnavailableError
 from nexus.engines.registry import ENGINES
-from nexus.entities.extract import MATCHED_ON
-from nexus.entities.service import entities_of_run, shared_between
+from nexus.entities.service import entities_of_run
 from nexus.experiments import service
 from nexus.experiments.bundle import (
     BundleRun,
     BundleTable,
     build_bundle,
     build_comparison_bundle,
-    build_study_bundle,
 )
-from nexus.experiments.models import AnalysisRun, RunStatus
-from nexus.experiments.study import (
-    NOTES_PER_RUN,
-    SharedFinding,
-    StudyNote,
-    StudyRun,
-    build_study_report,
-)
+from nexus.experiments.models import RunStatus
+from nexus.experiments.studies import gather_study, study_archive
 from nexus.figures import (
     FORMATS,
     MEDIA_TYPES,
@@ -58,8 +50,6 @@ from nexus.figures import (
     figures_for,
     run_comparison,
 )
-from nexus.figures.specs import Figure, shared_findings
-from nexus.notebook import service as notebook
 
 router = APIRouter(tags=["runs"])
 
@@ -239,77 +229,14 @@ def study_report(
     """
     for identifier in run_id:
         principal.require(service.get_run(session, identifier).project_id)
-    runs: list[StudyRun] = []
-    packed: list[BundleRun] = []
-    figures: list[Figure] = []
-    for identifier in run_id:
-        run = service.get_run(session, identifier)
-        note_read(session, settings, "run.results_read", run)
-        report = (
+    document, packed, figures = gather_study(
+        session,
+        run_id,
+        read_report=lambda run: (
             store.verified_path(run.report_key).read_bytes().decode() if run.report_key else None
-        )
-        written, _ = notebook.list_notes(session, limit=NOTES_PER_RUN + 1, offset=0, run_id=run.id)
-        runs.append(
-            StudyRun(
-                notes=[
-                    StudyNote(
-                        body=note.body,
-                        written_at=note.created_at,
-                        pinned_figure=note.pinned_figure,
-                    )
-                    # Oldest first: a notebook reads as the thinking happened, and the list
-                    # comes back newest first because that is what a notebook page wants.
-                    for note in reversed(written)
-                ],
-                run_id=run.id,
-                kind=run.kind,
-                dataset=_dataset_name(run),
-                status=run.status,
-                created_at=run.created_at,
-                result=run.result or {},
-                report=report,
-            )
-        )
-        packed.append(
-            BundleRun(
-                run_id=run.id,
-                kind=run.kind,
-                result=run.result or {},
-                provenance=run.provenance or {},
-                report=report.encode() if report else None,
-            )
-        )
-        figures.extend(
-            figure.renamed(f"{run.id}-{figure.key}")
-            for figure in figures_for(run.kind, run.result or {})
-        )
-    agreed = shared_between(session, run_id)
-    shared = [
-        SharedFinding(label=label, kind=kind, named_by=where) for label, kind, where in agreed
-    ]
-    # Drawn first, so the one figure about the study as a whole is not buried among the runs'.
-    grid = shared_findings(
-        [
-            {
-                "label": label,
-                "kind": kind,
-                "named_by": [
-                    {"run_id": str(run), "run_kind": run_kind, "role": role}
-                    for run, run_kind, role in where
-                ],
-            }
-            for label, kind, where in agreed
-        ],
-        runs=[{"run_id": str(run.run_id), "run_kind": run.kind} for run in runs],
-    )
-    if grid is not None:
-        figures.insert(0, grid)
-    document = build_study_report(
+        ),
         title=title,
-        runs=runs,
-        shared=shared,
-        written_at=datetime.now(UTC),
-        matched_on=MATCHED_ON,
+        seen=lambda run: note_read(session, settings, "run.results_read", run),
     )
     if not archive:
         return Response(
@@ -318,18 +245,10 @@ def study_report(
             headers={"Content-Disposition": 'attachment; filename="nexus-study.md"'},
         )
     return Response(
-        build_study_bundle(study=document, runs=packed, figures=figures, pictures=pictures),
+        study_archive(document, packed, figures, pictures=pictures),
         media_type="application/zip",
         headers={"Content-Disposition": 'attachment; filename="nexus-study.zip"'},
     )
-
-
-def _dataset_name(run: AnalysisRun) -> str:
-    """From the provenance."""
-    dataset = (run.provenance or {}).get("dataset") or {}
-    name = dataset.get("name") or dataset.get("dataset_id") or ""
-    version = dataset.get("version")
-    return f"{name} v{version}" if name and version else str(name)
 
 
 @router.get("/runs/{run_id}")
@@ -465,9 +384,10 @@ def run_entities(
 ) -> RunEntities:
     """What this run named, and which other runs named the same things.
 
-    The identifiers are matched as the data carries them and never by similarity of name, so
-    a probe set and a gene symbol for the same gene do not link; `matched_on` says as much on
-    every entry. Only runs in projects this key reaches are named.
+    The identifiers are matched as the data carries them and never by similarity of name. A
+    run that worked in probes also names the genes its platform's annotation gives for them,
+    where the dataset carried one; `matched_on` says which of the two an entry rests on, at
+    both ends of a link. Only runs in projects this key reaches are named.
     """
     run = service.get_run(session, run_id)
     principal.require(run.project_id)
@@ -487,6 +407,7 @@ def run_entities(
                         run_kind=where.run_kind,
                         role=where.role,
                         label=where.label,
+                        matched_on=where.matched_on,
                     )
                     for where in item.appears_in
                 ],

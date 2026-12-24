@@ -47,6 +47,10 @@
   pairings on what they agree about, which is TM-align's idea but not its recipe: TM-align also
   starts from fragment pairs and from a secondary-structure alignment of its own, so a hard case
   can still be underscored here.
+- A chain whose pieces come in another order, a circular permutation, is matched only where the
+  search for one is asked for, and the search is only run on a pair whose ordered alignment failed
+  or left a tenth of the shorter chain unmatched. A permutation that an ordered alignment matches
+  end to end would go unnoticed.
 - Only the first model of an mmCIF file is read, and only its alpha carbons. Side chains, ligands,
   waters and alternate conformations are ignored.
 - Secondary structure is read from the file's own `_struct_conf` and `_struct_sheet_range` records
@@ -59,7 +63,10 @@
 - The microbiome engine respects subjects when the dataset names them: several samples per subject
   are permuted whole, and a crossover or before-and-after design is compared with a paired test that
   permutes inside each subject. Without a subject column every sample is treated as independent.
-- A paired design compares exactly two conditions. PERMANOVA itself allows more.
+- A paired design compares exactly two conditions, and PERMANOVA itself allows more. Three or more
+  conditions measured on the same subjects are handled separately, by the repeated-measures test,
+  which also splits a difference into a trend along a stated order and whatever is left over. That
+  order is the run's assertion: nothing in the counts says which condition came first.
 - Rarefaction discards reads and adds randomness, so alpha diversity shifts slightly with the seed.
 - Zeros in the centred log-ratio are replaced with half a read. Taxa absent from most samples are
   affected most by that choice.
@@ -75,8 +82,12 @@
 - Activity is predicted by a separate engine, with folds grouped by scaffold and an applicability
   domain. On generated compounds every held-out compound is outside that domain; on 1,676 measured
   EGFR compounds from ChEMBL it reached R2 0.58.
-- Three alert catalogues are wired up (PAINS, BRENK, NIH) and each alert names the catalogue that
-  raised it. RDKit ships others that are not used.
+- Nine alert catalogues can be asked for and three are on by default (PAINS, BRENK, NIH). Each
+  alert names the catalogue that raised it. Two of RDKit's are deliberately not offered because
+  they duplicate ones that are: CHEMBL_BMS raises the same alerts as NIH and CHEMBL_Dundee the same
+  as BRENK, so a run naming both of a pair would report one list as if two agreed. On 2,000 real
+  compounds the catalogues flag between 6% and 69% of them, which is why nothing is ever filtered
+  on an alert.
 - Similarity clusters use single linkage by default, so a chain of neighbours can join compounds
   that are not similar to each other; `clustering="average_linkage"` builds a tree instead and
   reports the distance at which each cluster was joined. Sequences and structures still cluster by

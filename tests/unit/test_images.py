@@ -484,3 +484,39 @@ def test_a_reference_field_is_read_but_never_measured_as_a_sample(tmp_path: Path
     assert flat is not None
     assert flat.name == "flat.png"
     assert flat.shape == (64, 64)
+
+
+def test_float_intensities_outside_zero_to_one_are_refused(tmp_path: Path) -> None:
+    """A float TIFF carries no scale of its own, so values outside 0 to 1 cannot be placed."""
+    path = tmp_path / "bright.tiff"
+    tifffile.imwrite(path, (discs() * 4000.0).astype(np.float32))
+    result = check_files(tmp_path, {"bright.tiff": path})
+    assert [error.code for error in result.errors] == ["out_of_range"]
+    assert "floating point intensities outside 0 to 1" in result.errors[0].message
+
+
+def test_a_float_stack_outside_zero_to_one_is_refused_too(tmp_path: Path) -> None:
+    path = tmp_path / "stack.tiff"
+    tifffile.imwrite(path, (np.stack([discs(), discs(2)]) * 9.0).astype(np.float32))
+    document = manifest_document(["stack.tiff"], metadata=False, imaging={"projection": "mean"})
+    result = check_images(DatasetManifest.model_validate(document), {"stack.tiff": path})
+    assert [error.code for error in result.errors] == ["out_of_range"]
+
+
+def test_a_metadata_table_that_is_not_a_table_is_refused(tmp_path: Path) -> None:
+    images = {"a.png": discs()}
+    for name, content, code in (
+        ("metadata.csv", b"image,condition\n\xff\xfe\x00bad,case\n", "not_utf8"),
+        ("metadata.csv", "sample,x\n", "missing_column"),
+        ("metadata.csv", "image,condition\na.png,case\na.png,control\n", "duplicate_rows"),
+    ):
+        paths = {"a.png": write(tmp_path / "a.png", images["a.png"])}
+        target = tmp_path / name
+        if isinstance(content, bytes):
+            target.write_bytes(content)
+        else:
+            target.write_text(content, encoding="utf-8")
+        paths[METADATA_NAME] = target
+        document = manifest_document(["a.png"], metadata=True)
+        result = check_images(DatasetManifest.model_validate(document), paths)
+        assert code in [error.code for error in result.errors], code

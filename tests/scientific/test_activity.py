@@ -463,3 +463,46 @@ def test_the_report_states_that_the_changes_are_measured(tmp_path: Path) -> None
     assert "| From | To | Pairs | Cores | Mean change |" in report.replace(
         " Spread | Largest | Agrees |", ""
     )
+
+
+def test_the_independent_set_report_carries_the_result_it_describes(tmp_path: Path) -> None:
+    """Nothing rendered this report until now, so nothing would have caught it drifting."""
+    model, _ = trained_on(tmp_path)
+    output = CompoundActivityValidationEngine().run(
+        ActivityValidationConfig(model_id=uuid4()),
+        replace(independent_set(tmp_path), model=model),
+    )
+    result = ActivityValidationResult.model_validate(output.result.model_dump())
+    report = CompoundActivityValidationEngine().render_report(
+        output.result.model_dump(),
+        independent_set(tmp_path).manifest,
+        PROVENANCE,
+    )
+    assert "# Compound activity: independent set" in report
+    assert "training-set" in report
+    assert f"{result.compound_count} compounds over {result.scaffold_count} scaffolds" in report
+    assert f"{result.domain.inside_count} compounds at or above" in report
+    for warning in result.warnings:
+        assert warning in report
+    assert "may be used to choose what to give to a person" in report
+    for name in result.extra_metrics:
+        assert name in report
+
+
+def test_a_column_the_independent_set_does_not_carry_is_refused(tmp_path: Path) -> None:
+    model, _ = trained_on(tmp_path)
+    with pytest.raises(InvalidInputError, match="no usable value in column"):
+        CompoundActivityValidationEngine().run(
+            ActivityValidationConfig(model_id=uuid4(), activity_column="not_measured"),
+            replace(independent_set(tmp_path), model=model),
+        )
+
+
+def test_a_classifier_whose_threshold_leaves_one_class_here_is_refused(tmp_path: Path) -> None:
+    """The threshold belongs to the training set; this set sits entirely below it."""
+    model, _ = trained_on(tmp_path, task="classification", active_above=6.0)
+    with pytest.raises(InvalidInputError, match="every compound here in one class"):
+        CompoundActivityValidationEngine().run(
+            ActivityValidationConfig(model_id=uuid4()),
+            replace(independent_set(tmp_path), model=model),
+        )
