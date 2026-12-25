@@ -32,7 +32,8 @@ _MIN_SAMPLES_FOR_CALIBRATION = 20
 _CURVE_POINTS = 200
 # The sweep is read by a person choosing a threshold, so it is a short grid rather than every score.
 _SWEEP_GRID = tuple(round(0.05 * step, 2) for step in range(1, 20))
-_MIN_CLASS_SIZE_FOR_SUBGROUP_AUROC = 5
+# Fewest of a class the engine will report an AUROC, or an AUROC lost, from.
+MIN_CLASS_SIZE_FOR_AUROC = 5
 
 
 class LeakageError(InvalidInputError):
@@ -251,7 +252,7 @@ def subgroup_metrics(
             rows = values == value
             positive, negative = rows & (truth == 1), rows & (truth == 0)
             count, positives, negatives = int(rows.sum()), int(positive.sum()), int(negative.sum())
-            enough = min(positives, negatives) >= _MIN_CLASS_SIZE_FOR_SUBGROUP_AUROC
+            enough = min(positives, negatives) >= MIN_CLASS_SIZE_FOR_AUROC
             groups.append(
                 SubgroupMetrics(
                     column=column,

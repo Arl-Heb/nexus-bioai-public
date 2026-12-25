@@ -5,6 +5,7 @@ from typing import Any, ClassVar
 
 import numpy as np
 import pandas as pd
+from pydantic import BaseModel
 
 from nexus.core.errors import InvalidInputError
 from nexus.datasets.expression import load_expression
@@ -128,6 +129,7 @@ class BiomarkerDiscoveryEngine:
     kind: ClassVar[str] = "biomarker_discovery"
     modality: ClassVar[Modality] = Modality.TRANSCRIPTOMICS
     config_type: ClassVar[type[EngineConfig]] = BiomarkerConfig
+    result_type: ClassVar[type[BaseModel]] = BiomarkerResult
 
     def run(self, config: BiomarkerConfig, inputs: EngineInputs) -> EngineOutput:
         manifest = inputs.manifest

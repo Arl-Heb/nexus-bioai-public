@@ -24,6 +24,7 @@ from nexus.chem import (
     standardise,
 )
 from nexus.core.errors import InvalidInputError
+from nexus.core.text import agree, many
 from nexus.datasets.checks import DatasetCheck, examples
 from nexus.datasets.manifest import DatasetManifest, FileRole
 
@@ -103,7 +104,8 @@ def _read_sdf(path: Path, name: str, check: CompoundCheck) -> pd.DataFrame | Non
         check.error(
             "missing_identifiers",
             f"{name}: no {ID_COLUMN} tag, and {sum(not item.title for item in records)} of "
-            f"{len(records)} records have no title line either, so they cannot be named",
+            f"{many(len(records), 'record')} {agree(len(records), 'has', 'have')} no title line "
+            "either, so they cannot be named",
         )
         return None
     if any(item.in_space for item in records):

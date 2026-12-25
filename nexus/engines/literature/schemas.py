@@ -89,6 +89,16 @@ class DuplicateGroup(BaseModel):
 class CoauthorGroup(BaseModel):
     author_count: int
     record_count: int
+    record_pairs: int = Field(
+        default=0, description="Pairs of records among the group's members, all of them"
+    )
+    record_pairs_sharing_authors: int = Field(
+        default=0,
+        description=(
+            "Pairs that share the required authors themselves. The rest are in the group because "
+            "a path of shared authors runs between them, not because they have authors in common"
+        ),
+    )
     authors: list[str]
 
 

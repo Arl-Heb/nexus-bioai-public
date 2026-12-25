@@ -6,6 +6,7 @@ from typing import Any, ClassVar
 import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
+from pydantic import BaseModel
 
 from nexus import chem
 from nexus.core.errors import InvalidInputError
@@ -17,6 +18,7 @@ from nexus.engines.activity.analysis import (
     domain_scores,
     evaluate,
     feature_importance,
+    fit_estimator,
     pooled_metrics,
     prediction_rows,
     shuffled_scores,
@@ -38,6 +40,7 @@ from nexus.engines.activity.schemas import (
 from nexus.engines.base import EngineConfig, EngineInputs, EngineOutput, TrainedModel
 from nexus.engines.reporting import (
     BANNER,
+    agree,
     bullets,
     dataset_section,
     escape,
@@ -87,7 +90,8 @@ def _activities(
             missing.append(item.identifier)
     if missing:
         raise InvalidInputError(
-            f"{len(missing)} compounds have no usable value in column "
+            f"{many(len(missing), 'compound')} {agree(len(missing), 'has', 'have')} no usable "
+            f"value in column "
             f"{config.activity_column!r}, such as {', '.join(missing[:5])}"
         )
     values = np.array(raw, dtype=np.float64)
@@ -164,6 +168,7 @@ class CompoundActivityEngine:
     kind: ClassVar[str] = "compound_activity"
     modality: ClassVar[Modality] = Modality.COMPOUND
     config_type: ClassVar[type[EngineConfig]] = ActivityConfig
+    result_type: ClassVar[type[BaseModel]] = ActivityResult
 
     def run(self, config: ActivityConfig, inputs: EngineInputs) -> EngineOutput:
         inputs.report_stage("loading")
@@ -171,7 +176,8 @@ class CompoundActivityEngine:
         compounds = load_compounds(inputs.manifest, inputs.files, reading)
         if len(compounds) < MINIMUM_COMPOUNDS:
             raise InvalidInputError(
-                f"{len(compounds)} compounds is too few to model; at least {MINIMUM_COMPOUNDS} are "
+                f"{many(len(compounds), 'compound')} is too few to model; at least "
+                f"{MINIMUM_COMPOUNDS} are "
                 "needed before a held-out score means anything."
             )
         labels, active_share = _activities(compounds, config)
@@ -199,8 +205,7 @@ class CompoundActivityEngine:
         shuffled = shuffled_scores(config, features, labels, groups, n_jobs=inputs.n_jobs)
 
         inputs.report_stage("final model")
-        final = build_estimator(config, n_jobs=inputs.n_jobs)
-        final.fit(features, labels)
+        final = fit_estimator(build_estimator(config, n_jobs=inputs.n_jobs), features, labels)
         importance = feature_importance(
             final,
             features,
@@ -212,15 +217,31 @@ class CompoundActivityEngine:
         )
 
         scores = [fold.score for fold in outcome.folds]
-        mean_score = float(np.mean(scores))
+        # A fold whose held-out compounds all fall on one side of the threshold gives no AUROC.
+        # Averaging over the rest beats letting one such fold turn every number into nan.
+        usable = [score for score in scores if score is not None]
+        if not usable:
+            # A result carrying nan is not a result: it breaks strict JSON, and there is nothing in
+            # it to read as performance either way.
+            raise InvalidInputError(
+                f"No fold could be scored: every one of {len(scores)} held out compounds that were "
+                "all one class, so no auroc can be taken anywhere. Folds are split by scaffold, so "
+                "a threshold that falls outside a scaffold's own range does this. Use a threshold "
+                "nearer the middle of the activities, or fewer folds."
+            )
+        mean_score = float(np.mean(usable))
         shuffled_mean = float(np.mean(shuffled)) if shuffled else None
         performance = Performance(
             metric="auroc" if config.task == "classification" else "r2",
             mean=mean_score,
-            lowest=float(np.min(scores)),
-            highest=float(np.max(scores)),
+            lowest=float(np.min(usable)),
+            highest=float(np.max(usable)),
+            folds_scored=len(usable),
+            folds_unscorable=len(scores) - len(usable),
             baseline=baseline,
             shuffled_mean=shuffled_mean,
+            shuffled_lowest=float(np.min(shuffled)) if shuffled else None,
+            shuffled_highest=float(np.max(shuffled)) if shuffled else None,
             beats_baseline=mean_score > baseline + CLEARLY_BETTER,
             beats_shuffled=(None if not shuffled else mean_score > max(shuffled) + CLEARLY_BETTER),
         )
@@ -429,7 +450,14 @@ class CompoundActivityEngine:
                 [
                     f"{performance.metric} across folds: {number(performance.mean, 3)} "
                     f"(lowest {number(performance.lowest, 3)}, "
-                    f"highest {number(performance.highest, 3)})",
+                    f"highest {number(performance.highest, 3)})"
+                    + (
+                        f", over the {performance.folds_scored} of "
+                        f"{performance.folds_scored + performance.folds_unscorable} folds that "
+                        "could be scored"
+                        if performance.folds_unscorable
+                        else ""
+                    ),
                     f"A model with no features scores {number(performance.baseline, 3)}",
                     (
                         "Taken together, that is evidence of something learnt."
@@ -437,7 +465,10 @@ class CompoundActivityEngine:
                         else "Taken together, that is not evidence of anything learnt."
                     ),
                     (
-                        f"With the labels shuffled: {number(performance.shuffled_mean, 3)}"
+                        f"With the labels shuffled: {number(performance.shuffled_mean, 3)} on "
+                        f"average, {number(performance.shuffled_lowest, 3)} to "
+                        f"{number(performance.shuffled_highest, 3)} across the repeats. The "
+                        "highest of them is what the model has to beat"
                         if performance.shuffled_mean is not None
                         else "The labels were not shuffled, so there is no null to compare against"
                     ),
@@ -453,7 +484,7 @@ class CompoundActivityEngine:
                         str(fold.train_compounds),
                         str(fold.test_compounds),
                         str(fold.test_scaffolds),
-                        number(fold.score, 3),
+                        number(fold.score, 3) if fold.score is not None else "not scored",
                         number(fold.error, 3) if fold.error is not None else "n/a",
                     ]
                     for fold in parsed.folds
@@ -539,6 +570,12 @@ def _matched_pair_section(parsed: ActivityResult) -> list[str]:
                 for item in found.substitutions
             ],
         ),
+        "",
+        "How much the last column is worth depends on the pairs beside it. Over 24 generated "
+        "chemistries whose activity had been shuffled, so that no substitution did anything, "
+        '"mean over spread" came out yes for 31% of substitutions resting on three pairs, 28% at '
+        "four, 14% at five, and none of the 25 resting on ten or more. Three pairs is the fewest "
+        "`minimum_pairs` allows, so a yes on three is close to a coin toss.",
     ]
     if found.cliffs:
         lines += [
@@ -643,12 +680,40 @@ def _warnings(
     compounds: int,
 ) -> list[str]:
     warnings = []
+    if performance.folds_unscorable:
+        warnings.append(
+            f"{many(performance.folds_unscorable, 'fold')} of "
+            f"{performance.folds_unscorable + performance.folds_scored} held out compounds that "
+            f"were all one class, so no {performance.metric} could be taken there. The score "
+            + (
+                f"below is the mean over the {performance.folds_scored} that could be scored."
+                if performance.folds_scored
+                else "could not be taken at all, which is why it is missing rather than low."
+            )
+            + " Splitting by scaffold is what does it: a scaffold's compounds can sit on one side "
+            "of the threshold together."
+        )
     if not performance.found_signal:
         warnings.append(
             f"The model scores {number(performance.mean, 3)}, a model with no features scores "
             f"{number(performance.baseline, 3)} and shuffled labels score "
             f"{number(performance.shuffled_mean, 3)}. On this data the procedure found nothing "
             "that transfers to an unseen scaffold, so no prediction from it should be used."
+        )
+    if (
+        performance.shuffled_highest is not None
+        and performance.shuffled_lowest is not None
+        and performance.shuffled_highest - performance.shuffled_lowest > CLEARLY_BETTER
+    ):
+        warnings.append(
+            f"The {many(config.shuffled_repeats, 'shuffled-label run')} scored "
+            f"{number(performance.shuffled_lowest, 3)} to "
+            f"{number(performance.shuffled_highest, 3)}, a spread wider than the "
+            f"{CLEARLY_BETTER} margin the model is asked to beat the highest of them by. The "
+            "control is therefore decided by which shuffle landed highest as much as by the model. "
+            "Measured on eight cohorts whose labels carried nothing, a dead target was called a "
+            "finding 20% of the time at three repeats, 13% at five, 7% at ten and 4% at twenty, so "
+            "raise shuffled_repeats before reading a close call either way."
         )
     if performance.lowest < 0 and config.task == "regression":
         warnings.append(
@@ -676,7 +741,8 @@ def _warnings(
         )
     if scaffolds < compounds / 3:
         warnings.append(
-            f"{compounds} compounds share only {scaffolds} scaffolds, so the folds are few, large "
+            f"{many(compounds, 'compound')} {agree(compounds, 'shares', 'share')} only "
+            f"{many(scaffolds, 'scaffold')}, so the folds are few, large "
             "and uneven, and the scores vary accordingly."
         )
     return warnings

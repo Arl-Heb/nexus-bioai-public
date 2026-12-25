@@ -11,6 +11,7 @@ import pandas as pd
 from pydantic import BaseModel
 
 from nexus.core.errors import InvalidInputError
+from nexus.core.text import agree, many
 from nexus.datasets.checks import DatasetCheck, examples
 from nexus.datasets.manifest import DatasetManifest, FileRole
 
@@ -190,7 +191,9 @@ def _check_records(records: Sequence[LiteratureRecord], check: RecordCheck) -> N
     if same_title:
         check.warn(
             "duplicate_titles",
-            f"{len(same_title)} titles appear more than once under different identifiers, as a "
+            f"{many(len(same_title), 'title')} "
+            f"{agree(len(same_title), 'appears', 'appear')} more than once under different "
+            "identifiers, as a "
             "preprint and its published version do",
         )
     dois = [record.doi.casefold() for record in records if record.doi]

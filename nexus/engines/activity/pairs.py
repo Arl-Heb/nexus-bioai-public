@@ -95,6 +95,13 @@ class Transformation:
         Measured on 840 substitutions from shuffled activities: of the 62 this called consistent,
         18 held a pair that moved against the mean, and 7 whose pairs all moved one way were not
         called. Both numbers are worth having, so both are reported.
+
+        It is a weak test on few pairs, and `minimum_pairs` lets a substitution be reported on
+        three. Measured again on shuffled activities over 24 generated chemistries, by the pairs
+        behind each one: 31% of three-pair substitutions were called consistent, 28% at four, 14%
+        at five, 7 to 22% at six to nine, and 0 of 25 at ten or more. Noise alone does that 22.5%
+        of the time at three and 1.1% at ten, so a few pairs sharing a compound make it worse
+        still. The report says so under the table rather than hiding the answer.
         """
         return abs(self.mean_change) > self.sd_change
 

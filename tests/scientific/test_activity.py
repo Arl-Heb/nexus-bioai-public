@@ -1,5 +1,7 @@
 """The activity model on data where activity = 5 + 0.4 * logP + noise."""
 
+import json
+import math
 from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
@@ -18,6 +20,7 @@ from nexus.datasets.synthetic_compounds import (
     SyntheticCompounds,
     generate_compounds,
 )
+from nexus.engines.activity import analysis as analysis_module
 from nexus.engines.activity.analysis import baseline_score, folds_by_scaffold
 from nexus.engines.activity.domain import fingerprints, nearest_similarity
 from nexus.engines.activity.engine import CompoundActivityEngine
@@ -31,6 +34,8 @@ from nexus.engines.activity.schemas import (
 from nexus.engines.activity.validation import CompoundActivityValidationEngine
 from nexus.engines.base import EngineInputs, TrainedModel
 from nexus.experiments.model_store import _ALLOWED_TYPES as ALLOWED_TYPES
+from nexus.experiments.worker import stored_form
+from nexus.figures.specs import figures_for
 
 pytestmark = pytest.mark.scientific
 
@@ -72,8 +77,8 @@ def written(tmp_path: Path, data: SyntheticCompounds) -> dict[str, Path]:
     return {TABLE_NAME: tmp_path / TABLE_NAME}
 
 
-def inputs_for(tmp_path: Path, series: int = 6, members: int = 6) -> EngineInputs:
-    data = generate_compounds(SyntheticCompoundConfig(series=series, members=members))
+def inputs_for(tmp_path: Path, series: int = 6, members: int = 6, seed: int = 1) -> EngineInputs:
+    data = generate_compounds(SyntheticCompoundConfig(seed=seed, series=series, members=members))
     return EngineInputs(manifest=data.manifest, files=written(tmp_path, data), n_jobs=1)
 
 
@@ -84,7 +89,9 @@ def run(inputs: EngineInputs, **changes: object) -> ActivityResult:
 
 
 def test_the_model_recovers_the_planted_relationship(tmp_path: Path) -> None:
-    result = run(inputs_for(tmp_path), use_fingerprints=True)
+    # 36 compounds is not enough to count on: over eight cohorts the forest beat the featureless
+    # model on six of them, and on 72 it beat it on all eight. log_p came out top on all sixteen.
+    result = run(inputs_for(tmp_path, members=12), use_fingerprints=True)
     assert result.feature_count == 2048 + len(DESCRIPTORS)
     assert result.performance.metric == "r2"
     assert result.performance.mean > result.performance.baseline
@@ -106,8 +113,14 @@ def test_a_shuffled_target_is_not_learned(tmp_path: Path) -> None:
 
 
 def test_beating_the_baseline_by_a_hair_is_not_a_finding(tmp_path: Path) -> None:
-    """This permutation scores above the featureless model, and both are useless."""
-    data = generate_compounds(SyntheticCompoundConfig(series=6, members=10))
+    """This permutation scores above the featureless model, and both are useless.
+
+    Landing just above the baseline is the cohort's doing, not the engine's: over eight sets of
+    compounds the permuted margin was +0.006, -0.556, -0.253, -0.385, -0.382, -0.454, -0.048 and
+    +0.017, so two came out a hair above and the rest well below. `found_signal` was False on all
+    eight, which is the part that has to hold everywhere. Seed 0 is the cohort measured here.
+    """
+    data = generate_compounds(SyntheticCompoundConfig(seed=0, series=6, members=10))
     generator = np.random.default_rng(0)
     data.table["activity"] = generator.permutation(data.table["activity"].to_numpy())
     inputs = EngineInputs(manifest=data.manifest, files=written(tmp_path, data), n_jobs=1)
@@ -237,6 +250,8 @@ def test_the_domain_is_measured_against_the_training_fold(tmp_path: Path) -> Non
     result = run(inputs_for(tmp_path))
     domain = result.domain
     assert domain.threshold == 0.4
+    assert domain.lowest_similarity is not None
+    assert domain.median_similarity is not None
     assert 0.0 <= domain.lowest_similarity <= domain.median_similarity <= 1.0
     assert domain.inside_count + domain.outside_count == result.compound_count
     # Scaffold splitting is what makes these compounds distant: the series are held out whole.
@@ -262,9 +277,16 @@ def test_a_threshold_nobody_can_meet_puts_everything_outside(tmp_path: Path) -> 
 
 
 def trained_on(tmp_path: Path, **changes: object) -> tuple[TrainedModel, SyntheticCompounds]:
-    """Fit a model on one generated set and return it with the data it was fitted on."""
+    """Fit a model on one generated set and return it with the data it was fitted on.
+
+    Seed 0 on purpose, here and in `independent_set`: how far a score falls from one chemistry to
+    another is the cohort's business. Over six pairs of sets the external score came out below the
+    internal one on five, seed 1 being the exception because its internal score was the worst of
+    the six. What held on all six is what the tests below lean on: the order transfers (Pearson
+    +0.38 to +0.77), one scaffold is shared, and most of the second set sits outside the domain.
+    """
     data = generate_compounds(
-        SyntheticCompoundConfig(dataset_id="training-set", series=4, members=6)
+        SyntheticCompoundConfig(dataset_id="training-set", series=4, members=6, seed=0)
     )
     inputs = EngineInputs(manifest=data.manifest, files=written(tmp_path / "a", data), n_jobs=1)
     config = ActivityConfig(**{"activity_column": "activity", **SETTINGS, **changes})
@@ -276,7 +298,7 @@ def independent_set(tmp_path: Path) -> EngineInputs:
     """A second set from different cores, so its scaffolds are not the training ones."""
     data = generate_compounds(
         SyntheticCompoundConfig(
-            dataset_id="other-set", series=2, members=12, first_series=4, seed=7
+            dataset_id="other-set", series=2, members=12, first_series=4, seed=0
         )
     )
     return EngineInputs(manifest=data.manifest, files=written(tmp_path / "b", data), n_jobs=1)
@@ -307,7 +329,60 @@ def test_a_model_is_scored_on_an_independent_set(tmp_path: Path) -> None:
     # Most of this set is far from the training chemistry, though the few benzene analogues are
     # close enough to count as inside the domain.
     assert result.domain.outside_count > result.domain.inside_count
+    assert result.domain.median_similarity is not None
     assert result.domain.median_similarity < result.domain.threshold
+
+
+def test_the_independent_set_keeps_its_predictions_and_draws_them(tmp_path: Path) -> None:
+    """The rows were built and then dropped, because the result had nowhere to put them.
+
+    Pydantic ignores a field a model does not declare, so `predictions=` was quietly thrown away
+    and `figures_for` found nothing to draw: an independent-set run had no figure at all.
+    """
+    model, _ = trained_on(tmp_path)
+    result = (
+        CompoundActivityValidationEngine()
+        .run(
+            ActivityValidationConfig(model_id=uuid4()),
+            replace(independent_set(tmp_path), model=model),
+        )
+        .result.model_dump()
+    )
+    assert len(result["predictions"]) == result["compound_count"]
+    assert [figure.key for figure in figures_for("compound_activity_validation", result)] == [
+        "activity_fit"
+    ]
+
+
+def test_a_model_that_kept_no_structures_says_the_distance_is_unknown(tmp_path: Path) -> None:
+    """Over STORED_STRUCTURES compounds a model carries none of them, which used to write nan.
+
+    A nan reaches the database as null and fails the schema that has to read it back, so the run
+    could not be stored at all. Now the distance is simply not known, and every place that would
+    have printed it says so.
+    """
+    model, _ = trained_on(tmp_path)
+    context = dict(model.context)
+    context["applicability_domain"] = dict(context["applicability_domain"]) | {
+        "training_smiles": None
+    }
+    inputs = replace(independent_set(tmp_path), model=replace(model, context=context))
+    result = (
+        CompoundActivityValidationEngine()
+        .run(ActivityValidationConfig(model_id=uuid4()), inputs)
+        .result
+    )
+    assert isinstance(result, ActivityValidationResult)
+    assert result.domain.median_similarity is None
+    assert result.domain.lowest_similarity is None
+    assert all(point.nearest_similarity is None for point in result.predictions)
+    assert all(point.inside_domain is None for point in result.predictions)
+    # The round trip the worker makes every result take before storing it.
+    stored_form(result, "compound_activity_validation")
+    figure = figures_for("compound_activity_validation", result.model_dump())[0]
+    # The subtitle is wrapped into lines, so read it as one.
+    assert "could not be worked out" in " ".join(figure.spec["title"]["subtitle"])
+    assert "not known" in json.dumps(figure.spec)
 
 
 def test_the_training_set_itself_is_refused(tmp_path: Path) -> None:
@@ -370,7 +445,8 @@ def test_the_result_keeps_the_prediction_of_every_held_out_compound(tmp_path: Pa
     inside = sum(1 for point in result.predictions if point.inside_domain)
     assert inside == result.domain.inside_count
     assert all(
-        point.inside_domain == (point.nearest_similarity >= result.domain.threshold)
+        point.nearest_similarity is not None
+        and point.inside_domain == (point.nearest_similarity >= result.domain.threshold)
         for point in result.predictions
     )
     # The pooled R-squared over these rows is the number the engine reports, not a second one.
@@ -529,13 +605,95 @@ def test_a_column_the_independent_set_does_not_carry_is_refused(tmp_path: Path) 
 
 
 def test_a_classifier_whose_threshold_leaves_one_class_here_is_refused(tmp_path: Path) -> None:
-    """The threshold belongs to the training set; this set sits entirely below it."""
-    model, _ = trained_on(tmp_path, task="classification", active_above=6.0)
+    """The threshold belongs to the training set; this set sits entirely below it.
+
+    6.2 leaves three of the training set's 24 compounds active, which is the fewest three folds
+    can be built from, and sits above every compound in the other set (3.68 to 6.18).
+    """
+    model, _ = trained_on(tmp_path, task="classification", active_above=6.2)
     with pytest.raises(InvalidInputError, match="every compound here in one class"):
         CompoundActivityValidationEngine().run(
             ActivityValidationConfig(model_id=uuid4()),
             replace(independent_set(tmp_path), model=model),
         )
+
+
+def test_a_fold_that_holds_out_one_class_says_so_instead_of_printing_nan(
+    tmp_path: Path,
+) -> None:
+    """Found on a dead target: one such fold used to turn every number in the run into nan.
+
+    Splitting by scaffold is what does it. A scaffold's compounds can sit on one side of the
+    threshold together, and then that fold's held-out compounds are all one class, which gives no
+    AUROC. The mean is now taken over the folds that could be scored.
+    """
+    data = generate_compounds(SyntheticCompoundConfig(seed=0, series=6, members=8))
+    data.table["activity"] = np.random.default_rng(0).permutation(data.table["activity"].to_numpy())
+    inputs = EngineInputs(manifest=data.manifest, files=written(tmp_path, data), n_jobs=1)
+    result = run(inputs, task="classification", active_above=5.8, cv_folds=5)
+    performance = result.performance
+    assert performance.folds_unscorable == 1
+    assert performance.folds_scored == 4
+    assert not math.isnan(performance.mean)
+    assert any("all one class" in warning for warning in result.warnings)
+    report = CompoundActivityEngine().render_report(
+        result.model_dump(mode="json"), inputs.manifest, PROVENANCE
+    )
+    assert "not scored" in report
+    assert "over the 4 of 5 folds that could be scored" in report
+    assert "nan" not in report
+    # A result that a strict reader cannot parse is the reason the all-nan case is refused.
+    json.dumps(result.model_dump(mode="json"), allow_nan=False)
+
+
+def test_a_run_where_no_fold_can_be_scored_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A result carrying nan is not a result: strict JSON cannot hold it.
+
+    Reaching this on real data takes an arrangement where every fold's held-out compounds are one
+    class while every training part still holds both, which the generated cohorts never managed —
+    the "a training fold holds only one class" refusal catches the near misses first. So the folds
+    are made unscorable directly.
+    """
+    monkeypatch.setattr(analysis_module, "score_predictions", lambda truth, predicted, config: None)
+    with pytest.raises(InvalidInputError, match="No fold could be scored"):
+        run(inputs_for(tmp_path, series=6, members=8), task="classification", active_above=5.8)
+
+
+def test_a_wide_shuffled_control_says_the_verdict_rests_on_the_luckiest_shuffle(
+    tmp_path: Path,
+) -> None:
+    """A single shuffled AUROC over five scaffold folds ran 0.20 to 0.79 across twenty repeats.
+
+    Resampling those repeats, a dead target is called a finding 20% of the time at three, 13% at
+    five, 7% at ten and 4% at twenty, so the number of repeats decides close calls.
+    """
+    data = generate_compounds(SyntheticCompoundConfig(seed=2, series=6, members=8))
+    data.table["activity"] = np.random.default_rng(2).permutation(data.table["activity"].to_numpy())
+    inputs = EngineInputs(manifest=data.manifest, files=written(tmp_path, data), n_jobs=1)
+    result = run(inputs, task="classification", active_above=5.8, shuffled_repeats=4)
+    performance = result.performance
+    assert performance.shuffled_lowest is not None
+    assert performance.shuffled_highest is not None
+    assert performance.shuffled_highest - performance.shuffled_lowest > 0.05
+    assert any("which shuffle landed highest" in warning for warning in result.warnings)
+    report = CompoundActivityEngine().render_report(
+        result.model_dump(mode="json"), inputs.manifest, PROVENANCE
+    )
+    assert "The highest of them is what the model has to beat" in report
+
+
+def test_the_report_prices_the_consistency_column(tmp_path: Path) -> None:
+    """A yes on three pairs is close to a coin toss, so the report says what it is worth."""
+    inputs = inputs_for(tmp_path, series=6, members=8)
+    result = run(inputs)
+    report = CompoundActivityEngine().render_report(
+        result.model_dump(mode="json"), inputs.manifest, PROVENANCE
+    )
+    assert "mean over spread" in report
+    assert "31% of substitutions resting on three pairs" in report
+    assert "close to a coin toss" in report
 
 
 def test_agreeing_in_direction_and_beating_the_spread_are_different_questions() -> None:

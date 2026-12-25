@@ -4,6 +4,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Any, ClassVar
 
+from pydantic import BaseModel
+
 from nexus.core.errors import InvalidInputError
 from nexus.datasets.compounds import Compound, load_compounds
 from nexus.datasets.manifest import DatasetManifest, Modality
@@ -28,9 +30,11 @@ from nexus.engines.compounds.schemas import (
 from nexus.engines.ordination import MAXIMUM_POINTS, similarity_map
 from nexus.engines.reporting import (
     BANNER,
+    agree,
     bullets,
     dataset_section,
     escape,
+    many,
     number,
     reproducibility_section,
     table,
@@ -129,8 +133,9 @@ def _standardisation_lines(summary: StandardisationSummary) -> list[str]:
         )
     if summary.merged_groups:
         lines.append(
-            f"{len(summary.merged_groups)} groups are the same compound once standardised: "
-            + escape("; ".join(summary.merged_groups[:10]))
+            f"{many(len(summary.merged_groups), 'group')} "
+            f"{agree(len(summary.merged_groups), 'is', 'are')} the same compound once "
+            "standardised: " + escape("; ".join(summary.merged_groups[:10]))
         )
     else:
         lines.append("No two compounds became the same structure.")
@@ -148,6 +153,7 @@ class CompoundEngine:
     kind: ClassVar[str] = "compound_profile"
     modality: ClassVar[Modality] = Modality.COMPOUND
     config_type: ClassVar[type[EngineConfig]] = CompoundConfig
+    result_type: ClassVar[type[BaseModel]] = CompoundResult
 
     def run(self, config: CompoundConfig, inputs: EngineInputs) -> EngineOutput:
         inputs.report_stage("loading")
@@ -266,13 +272,16 @@ class CompoundEngine:
             )
         if standardisation.tautomers_skipped:
             warnings.append(
-                f"{standardisation.tautomers_skipped} compounds were too large for tautomer "
+                f"{many(standardisation.tautomers_skipped, 'compound')} "
+                f"{agree(standardisation.tautomers_skipped, 'was', 'were')} too large for "
+                "tautomer "
                 "canonicalisation and were profiled as drawn."
             )
         singletons = sum(1 for group in clusters if len(group) == 1)
         if singletons:
             warnings.append(
-                f"{singletons} of {len(compounds)} compounds have no neighbour at a Tanimoto "
+                f"{singletons} of {many(len(compounds), 'compound')} "
+                f"{agree(singletons, 'has', 'have')} no neighbour at a Tanimoto "
                 f"similarity of {config.similarity_threshold}."
             )
         return EngineOutput(
@@ -289,6 +298,7 @@ class CompoundEngine:
                 alerts_by_catalogue=by_catalogue,
                 scaffolds=groups,
                 neighbours=similar[: config.report_neighbours],
+                neighbour_count=len(similar),
                 clusters=["; ".join(group) for group in clusters],
                 clustering=clustering,
                 cluster_heights=heights,
@@ -354,9 +364,11 @@ class CompoundEngine:
             "",
             *bullets(
                 [
-                    f"{parsed.compound_count} compounds, {parsed.compared_pairs} pairs compared",
-                    f"{parsed.lipinski_passing} pass Lipinski's rule of five with at most "
-                    f"{_LIPINSKI_ALLOWED} violation",
+                    f"{many(parsed.compound_count, 'compound')}, "
+                    f"{many(parsed.compared_pairs, 'pair')} compared",
+                    f"{parsed.lipinski_passing} "
+                    f"{agree(parsed.lipinski_passing, 'passes', 'pass')} Lipinski's rule of five "
+                    f"with at most {many(_LIPINSKI_ALLOWED, 'violation')}",
                     f"{parsed.alerted_compounds} with at least one structural alert"
                     + (
                         " ("
@@ -368,8 +380,8 @@ class CompoundEngine:
                         if parsed.alerts_by_catalogue
                         else ""
                     ),
-                    f"{len(parsed.scaffolds)} distinct Bemis-Murcko scaffolds",
-                    f"{len(parsed.clusters)} similarity clusters",
+                    f"{many(len(parsed.scaffolds), 'distinct Bemis-Murcko scaffold')}",
+                    f"{many(len(parsed.clusters), 'similarity cluster')}",
                 ]
             ),
             "## Standardisation",
@@ -475,6 +487,15 @@ class CompoundEngine:
                 else []
             ),
             "## Closest pairs",
+            "",
+            f"{many(parsed.neighbour_count, 'pair')} of compounds are at or above the "
+            f"similarity threshold, out of {parsed.compared_pairs} compared"
+            + (
+                f", the {len(parsed.neighbours)} closest of them in the run's results and at most "
+                f"{_REPORTED_ROWS} below."
+                if len(parsed.neighbours) < parsed.neighbour_count
+                else f"; at most {_REPORTED_ROWS} are shown below."
+            ),
             "",
             *table(
                 ["First", "Second", "Tanimoto", "Same scaffold"],

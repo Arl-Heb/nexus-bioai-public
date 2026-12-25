@@ -5567,3 +5567,766 @@ Fixed here:
 
 The pattern worth keeping: a cap is a reporting decision, and a reporting decision that the reader
 cannot see is indistinguishable from a measurement.
+
+## 264. A long study's curve is thinned over the whole follow-up, not cut off part way
+
+Decision 263 recorded that a survival curve past 400 changes stopped early. Carrying the count was
+the smallest honest fix; it was not the right one. A curve that ends at the 400th of 1,361 changes
+is wrong over the rest of the follow-up, and a reader of the figure cannot see that it ended early
+rather than flattened out.
+
+`_kept_places(total, cap)` now spreads the kept changes evenly with `np.linspace`, keeping the
+first and the last. The curve then covers the whole study and loses detail in the middle instead of
+losing the end. Measured against the estimate at every time it really changes: **the worst gap is
+0.0032 at 900 subjects (609 changes) and 0.0038 at 2,000 subjects (1,361 changes)**, against a
+truncated curve, which simply had nothing to say past its cut. Censoring marks are thinned the same
+way.
+
+Thinning is only acceptable if the full thing is still reachable, so the engine now writes
+`curves.csv` — every change of every curve, group by group — served at
+`/api/v1/runs/{run_id}/tables/curves.csv` as the biomarker engine's differential.csv is. A run
+whose curve was thinned says so in a warning, the report's "Each group" section points at the
+table, and the figure's subtitle names the thinned curves. The result's `step_count` says how many
+changes there were.
+
+The rule this follows, from the project's own brief: a visualisation may sample, but it must say
+so and must preserve access to the underlying data.
+
+## 265. The objects a result carries are taken from every image, not from the first few
+
+The same question as decision 264, asked of the imaging engine: the objects arrive image by image
+and the result kept the first 2,000 of them. Measured on 30 images of 120 objects (3,707 objects in
+all), **those 2,000 came from 16 of the 30 images and the other 14 were absent from the result
+entirely**. Every object-level figure — the size histogram, the brightness against position in the
+frame — is drawn from that list, so in a grouped study a figure could be of one group's images
+alone, while the count beside it said 3,707.
+
+`_thinned_objects` now steps evenly through the whole set, which gives each image a share in
+proportion to its objects: all 30 images keep 50 to 76 places. `object_sizes` does the same with
+its own 5,000 limit and names the real total in its title, and the field description, the report's
+Set section and the figure's subtitle all say the drawn objects are a sample taken evenly across
+the set. `field_position` had already been written this way, which is where the pattern came from.
+
+Worth stating plainly, because it is the reason this was survivable: **the per-image measures and
+every comparison between groups are computed on all of the objects.** The cap was only ever about
+what a result document carries, and no finding moved. What was wrong was that a reader of the
+figures was looking at the first images and had no way to tell.
+
+## 266. The outlier flag is calibrated, and the correlated pairs say what they were chosen among
+
+Two small things in the biomarker engine, both from asking what a claim rests on.
+
+The sample quality report calls a sample an outlier by the modified z-score over 3.5 (Iglewicz and
+Hoaglin), which is a published rule correctly applied, but it had never been run against a cohort
+with nothing odd in it. Measured over 12 cohorts of each size, nothing planted: **0 of 240 samples
+flagged at 20 samples, 0 of 720 at 60, 3 of 2,400 at 200** (0.1%). Against a sample shifted by half
+a log2 unit it fires in 10 of 12 cohorts, and by a whole unit in 12 of 12. So the flag is quiet
+where it should be and finds what it is for; nothing changed but the measurement is now a test.
+
+`CorrelationResult` carried `features_considered` and said nothing about it anywhere. The pairs are
+the most correlated among the 200 most variable features, which reads as the strongest pairs in the
+dataset and is not the same claim. Both fields now say so, including that a pair elsewhere can be
+stronger and that nothing there was tested against a null.
+
+## 267. The closest pairs say how many pairs there were
+
+The last cap of decision 263's sweep, found by reading the regenerated demo reports rather than the
+code: the compound report's "Closest pairs" section said only "at most 50 rows are shown", with no
+sentence of its own, and `CompoundResult.neighbours` is itself cut at the run's
+`report_neighbours` (500 by default). So a set with 4,000 pairs above the similarity threshold
+reported 500 and showed 50, and nothing anywhere said which number was which.
+
+`neighbour_count` carries the pairs above the threshold, the field descriptions say the list is
+capped, and the section now opens with how many pairs passed out of how many were compared, naming
+the cap where it bit.
+
+This closes the capped-list family: the four engines with a cap on a result list now carry the
+total beside it, and the three that already did are unchanged.
+
+## 268. The commands that need the network, and the provenance fallbacks, are covered by fakes
+
+The sixth audit named `apps/cli.py` (86%) and `nexus/experiments/provenance.py` (85%) as the lowest
+covered modules. Reading the lines no test reached, as decision 237 did for the
+validators, they turn out to be two kinds of thing.
+
+Six command handlers — PubMed, ChEMBL, GEO, MGnify, PDB and the reference import — can only run
+where a connector's host is reachable, which the test machine's network did not allow. Each of them
+reads attributes off the fetch result and prints a summary; a renamed attribute would have shown up
+as a crash in front of whoever ran the command, with no test between. `tests/unit/
+test_cli_fetch_handlers.py` stubs the fetch function and checks what is printed: the counts, the
+things left out, the licence line, the per-entry detail, and the "and N more" when an import
+skipped more entries than it lists. The fetch itself stays covered by the connector tests.
+
+The provenance fallbacks are the other kind: no git on the machine, a git that fails, a package
+that is not installed. All three are reached by monkeypatching, and all three must leave a run
+alone rather than raise, because a run that loses its result to a missing `git` has lost it to
+nothing.
+
+`apps/cli.py` is at 93% and `nexus/experiments/provenance.py` at 100%. What is left in the CLI is
+mostly single lines in handlers that write files and print one number.
+
+## 269. The deployment settings describe themselves too
+
+Decision 255 wrote a description for every field of every `*Config` model and a test that walks the
+package to keep it that way. `Settings` is a configuration model in everything but its name, so the
+sweep never looked at it: ten of its fields were bare, including both rate limits, the storage
+quota, the hosts the API answers to, the origins a browser may call it from, and what `enable_gpu`
+does with each of its three values.
+
+These are the fields somebody deploying this reads, and three of them refuse things in ways a name
+alone does not say: the wildcard is not accepted in `allowed_hosts` or `cors_origins`, `0` turns
+the rate limit off but is refused for `ml_n_jobs`, and `production` refuses the development
+database password. All ten are written now, and the test takes `_models("Config") +
+_models("Settings")`, so the same gap cannot reopen under another name.
+
+Left alone on purpose: `ComputeReport` and `GpuInfo`, whose fields are facts about the machine with
+names that say what they are (`cpu_count`, `memory_free_mib`). A description there would restate the
+name, which is the house style's definition of noise.
+
+## 270. The E-value is honest, measured against sequences with no shared ancestry
+
+The similarity search reports a Karlin-Altschul E-value with BLAST's published parameters for
+BLOSUM62 at gap costs 11 and 1, over a search space that includes every pair compared. That is the
+right formula applied to the right alignment (Smith-Waterman, local), but whether the number it
+gives is the number of chance hits it claims had only ever been checked on one cohort with a window
+from 1 to 30.
+
+Measured on 10 cohorts of 60 sequences of 200 residues, drawn from the amino-acid composition of
+real proteins and sharing no ancestry: **0.0 hits at E <= 0.1, 0.4 at E <= 1, and 5.3 at E <= 10**.
+At 100 residues, 0.2 and 2.8; at 400, 0.2 and 5.2. So the E-value is a bound that errs low by
+roughly half, consistently across lengths, which is the direction a reader wants and is what the
+field description now says. The test's window is narrowed from 1-30 to 3-15 with the measurement
+beside it, and it also pins that E <= 1 calls at most two pairs of sixty unrelated sequences.
+
+## 271. A cluster says how much of it actually met the linking rule
+
+Sequence clusters are single linkage at 30% identity and 70% coverage of both sequences. The
+limitations have always said single linkage can chain proteins together, but a reader holding one
+result could not tell whether a particular group was a family or a chain: `clusters` was a list of
+names and nothing else.
+
+Measured on ladders of six sequences each 42% mutated from the one before, so neighbours clear the
+identity rule and the ends share nothing. Over four seeds the engine reported **one cluster of all
+six every time, with 9 of its 15 pairs meeting the rule and the weakest pair in it at 0% to 27%
+identity** — in one seed two members of the same cluster had no significant match between them at
+all. The control is the generated families: 6 of 6 pairs linked in every cluster of four, over
+three cohorts, so a real family is linked all ways round.
+
+`ClusterLinkage` now rides beside `clusters`, one entry per group in the same order, with
+`pairs`, `pairs_linked`, `pairs_unmatched` and `weakest_identity`; the report names those numbers
+after each group. `chained_clusters` counts the groups holding a pair with no significant match,
+and a warning names the worst of them.
+
+Why `pairs_unmatched` rather than a share of linked pairs: the first version warned below half the
+pairs linked, and the measured ladder sits at 9 of 15, which is over half and still a chain whose
+ends share nothing. A pair with no match at all is the sharp fact — single linkage reached those
+two through somebody else — and it needs no threshold to be chosen.
+
+## 272. The same question asked of the other two single-linkage clusterings
+
+Three engines cluster with single linkage, so decision 271's finding was asked of the other two.
+
+**Compounds: clean, and already honest.** The default is Taylor-Butina, where every member is a
+neighbour of its cluster's centre and a chain cannot form, which the docstring, the config, the
+methods line and a limitation all say; single linkage is offered as a named alternative with the
+chaining written into the field description; and average linkage reports each cluster's height.
+Nothing to change.
+
+**Structures: the same gap.** `cluster(pairs, names)` joins chains called the same fold under the
+TM-score threshold, and nothing downstream said how much of a group was mutually matched. Measured
+on five planted families of three, paired by shape, over four seeds: a cluster spanning several
+families at every seed, and at seed 0 **all fifteen chains in one cluster with 49 of their 105
+pairs called the same fold.** Part of that is the generator, whose unrelated folds are more alike
+than real ones (decision 257), and the thresholds are unchanged for the reason given there. But a
+reader of one result could not tell a family from a chain.
+
+`ClusterLinkage` and `pairs_within` moved to `nexus/engines/clustering.py`, where the clusterings
+themselves live, and the protein engine's richer version is now `SequenceClusterLinkage`, which adds
+the unmatched pair count and the weakest identity. The structure result carries `cluster_linkage`
+and `chained_clusters`, the report names the numbers beside each cluster, and a run warns, naming
+the loosest group. The control is the recovered-folds test: a planted family is called the same
+fold all ways round, so the warning stays quiet.
+
+## 273. A co-authorship group is a chain of teams, and the run said the wrong reason
+
+The fourth single linkage in the project is the literature engine's co-authorship groups: records
+are joined when they share at least `minimum_shared_authors` authors, and the components are
+reported. The report called them "Teams with more than one record in this corpus".
+
+Measured on 40 records drawing five authors each from a pool of sixty, exact names, no namesakes:
+**one group of 30 to 35 records, with 37 to 44 of its 435 to 595 record pairs sharing authors**, over
+three seeds. Seven per cent of a "team" had authors in common. A six-record chain built by hand,
+each record sharing two authors with the next and none with the one after, comes out as one group
+with 5 of its 15 pairs linked.
+
+There was already a warning when the largest group holds a tenth of the corpus, which is the right
+thing to flag, but it gave the wrong reason: "it is probably several teams joined through common
+names". Common names are one way this happens and were not happening at all in the measurement —
+chaining through genuinely shared authors is the mechanism, and namesakes only make it easier. The
+warning now gives both pair counts and names both mechanisms without choosing between them, which
+also keeps it honest on the opposite case: a corpus of a hundred copies of one record is a complete
+graph, 4,950 of 4,950 pairs, and calling that a chain would be as wrong as the old wording.
+
+`coauthorships()` returns the members and the two pair counts; `coauthor_groups()` stays as the
+two-field view so the tests that pin the grouping itself are untouched. `CoauthorGroup` carries
+`record_pairs` and `record_pairs_sharing_authors`, and the report has a column for them.
+
+## 274. The smallest cohort the biomarker engine accepts, and what it said about it
+
+A new reading pass: run each engine on the smallest input its validators accept and read the result.
+The biomarker engine takes eight subjects, so four of each class, which leaves **two held-out
+samples**. Two faults came out of that one run.
+
+**A permutation importance measured on two samples.** Every feature was reported at exactly 0.000
+with a spread of 0.000, which reads as "this feature does not matter" when the truth is that nothing
+could be measured: the importance is an AUROC lost, and an AUROC over one sample of each class takes
+three values. The engine had already decided the floor for this — `MIN_CLASS_SIZE_FOR_AUROC = 5`,
+used for subgroup AUROCs — and simply never applied it here. `FeatureImportance.permutation_importance`
+and `permutation_sd` are now `float | None`, the report prints `n/a` and says once why, and the
+figure already skipped missing values. Held-out metrics themselves are untouched: they are reported
+beside their sample count and the confusion matrix, so a reader can see what two samples bought.
+
+**"1 samples have an unusual median expression".** Decision 252 fixed this family where it showed up
+in the demo reports; the rest were only reachable on inputs nobody had run. Found the lot with
+`grep -rnE 'f"\{[^}]+\} [a-z]+s (have|are|were|was|has|do|...)'`, which is a bare count as the
+subject of a verb: **26 sentences across ten modules**, every one of them wrong at a count of one.
+`many()` only fixes the noun, so `agree(count, singular, plural)` is new beside it, and both now live
+in `nexus/core/text.py` because two of the sentences are in a connector and a dataset validator,
+which have no business importing an engine's reporting module. `nexus/engines/reporting.py`
+re-exports them.
+
+A test in `tests/unit/test_geo.py` had the old wording written into it ("1 samples named in the
+header were left out"), which is the proof that the family reaches real output rather than only
+hypothetical input.
+
+## 275. The rest of the engines on their smallest input, and a grep that reads output
+
+Decision 274's pass carried on through the other engines: one protein family of two sequences of
+twenty residues, one fold of two chains, one compound, two images of one object, eight microbiome
+samples of ten taxa. Three were refused by a validator, which is the right answer and is what a
+minimum is for; the rest ran.
+
+The cheap check on top of reading them is to grep the OUTPUT rather than the source:
+`grep -rnE "\b1 [a-z]+s\b" *.md` over the generated reports. It finds what is actually wrong for a
+reader instead of what might be, and it caught fourteen more sentences the source grep had missed,
+because a count is not always the subject of a verb: "1 significant matches among 1 compared pairs,
+forming 1 clusters" in the sequence report, "1 compounds, 0 pairs compared" and "1 distinct
+Bemis-Murcko scaffolds" in the compound one, "0 of 1 matched pairs are within the threshold" in the
+structure one. Eight more were fixed from the source by the same reading: lone strands, competing
+events, negative controls read, time series tracked, "1 compounds is too few to model", and the
+tested features left in the CSV.
+
+The false positives of that grep are worth knowing: "above 1 means", "where 0 is no association and
+1 means", and "1 passes Lipinski's rule", which is correct English. Filter them and read the rest.
+
+Where a count was never 1 in the demo data the sentence had stood wrong since it was written,
+which is the point of running the smallest input: the fault is not in the arithmetic, it is in
+never having seen the sentence.
+
+## 276. A count with no denominator, found by the same pass
+
+The smallest microbiome study warned "Rarefaction to 4030 reads discarded 49195 reads in total",
+which is a number a reader cannot place: it is 60% of that table and would be 0.6% of another, and
+the sentence reads the same either way. It now gives the total and the share, and says where the
+depth came from — the shallowest sample's own depth when the configuration leaves it unset, which
+is the thing worth knowing, because one sample read far less deeply than the rest costs every other
+sample its reads.
+
+Six more count-and-noun sentences came out of widening the verb list of decision 274's grep past
+`have|are|were` to `came|appears|ran|held`, in the microbiome, imaging and record-loading modules.
+The lesson for the next pass is that the grep is a way of finding candidates, not a way of finishing:
+reading the smallest run's output is what makes the list complete.
+
+## 277. Families built to their own plan, which makes the fold generator a usable null
+
+Decision 257 measured that this generator is a weak null for fold identity: unrelated folds sat at
+a median TM-score of 0.33 to 0.43 and did not fall as the chains got longer, where real unrelated
+proteins sit near 0.17 and do fall. The reason was in the generator, not the engine — every family
+was the same number of elements of the same length, each turned to point back at the chain's centre,
+so two "unrelated" folds were two arrangements of the same parts.
+
+`SyntheticStructureConfig.vary_shapes` (default off) gives each family its own plan: its own number
+of elements, its own element length, and one of three packings — `globular`, which points each
+element back at the centre as before, `extended`, which carries on the way the chain is already
+going and comes out long and thin, and `layered`, which alternates across the chain's axis into a
+flat stack. The plan is **walked by family index rather than drawn**, because two families that drew
+the same plan would be the thing the setting exists to avoid.
+
+Measured over six seeds at each of three sizes, four families of two members, residues paired by
+shape, 168 pairs compared each time. **Unrelated pairs at or above the 0.5 threshold, one plan
+against own plan: 47 against 4 at four elements, 27 against 0 at seven, 14 against 0 at ten.**
+Median unrelated TM-score falls from 0.496 to 0.333, 0.412 to 0.215, and 0.403 to 0.238. The
+control is what makes it worth keeping: **planted families are called 24 of 24 either way**, with
+the median same-fold score going up, not down (0.905 to 0.938, 0.955 to 0.964, 0.969 to 0.973).
+
+So the thresholds stay as they are — 0.5 is the published convention and it now has evidence behind
+it on this generator — and `test_families_built_to_their_own_plan_are_told_apart` pins the
+discrimination that decision 257 said could not be pinned. At 0 the generator is unchanged, which
+the sha256 test for the permutation linker already guarantees, so every earlier measurement stands.
+
+With the null in hand, the threshold sweep decision 257 had to skip was run (see TEST_RESULTS):
+45 of 54 accepted combinations call nothing, and the nine that do are every combination with
+`min_tm_score=0.4`, which is below the convention. The defaults come out clean.
+
+Left open: four elements is still the hard size, where one unrelated pair in forty-two reaches the
+threshold. A short chain superposing part of itself onto part of another is the case the
+short-chain warning already names.
+
+## 278. The compound seed now changes the compounds
+
+Asking decision 277's question of the other generators — are the things called unrelated really
+unrelated — found the compound generator honest on that count and dishonest on another. Within a
+series the median Tanimoto is 0.514 and between series 0.109, with a between-series maximum of
+0.379 and **not one of 540 cross-series pairs reaching the within-series median**, over three
+seeds. Two scaffolds here really are two chemistries.
+
+Over three seeds, and that is the fault: **the three seeds gave the same 36 molecules.** The seed
+fed the activity noise only; the substituents were walked by `series * members + member`, so every
+compound measurement taken "over several seeds" had varied the numbers beside the molecules and
+nothing else. The field said "same seed, same compounds", which reads as the opposite.
+
+The walk now starts at `seed % len(pairs)`, so a seed is a set of structures. Seed 0 starts at the
+beginning and is the generator exactly as it was, which is what keeps every earlier measurement
+standing.
+
+Four tests in `tests/scientific/test_activity.py` had been resting on the one cohort, and all four
+are now either measured across cohorts or pinned to seed 0 with the numbers written down:
+
+- The planted logP relationship is recovered on **6 of 8 cohorts at 36 compounds and 8 of 8 at 72**,
+  with `log_p` the top feature on all sixteen. The test takes 72 now; 36 was never enough.
+- A permuted target lands a hair above the featureless model on **2 of 8 cohorts** and well below on
+  the rest, margins +0.006 to -0.556. `found_signal` was False on all eight, which is the claim
+  that has to hold everywhere, and the hair case is pinned to seed 0.
+- A model scored on chemistry it was not fitted on scores worse than it did at home on **5 of 6
+  pairs of cohorts**. What held on all six, and is what the test leans on: the order transfers
+  (Pearson +0.38 to +0.77), one scaffold is shared, and most of the second set sits outside the
+  domain. Both fixtures are seed 0.
+- The classifier refusal needed a threshold inside the training range and above the other set's
+  top: 6.2, which leaves three of 24 active, the fewest three folds can be built from.
+
+## 279. A test that asks every generator whether its seed does anything
+
+Decision 278's fault was invisible to the suite, so the question is now asked of all nine seed
+fields at once in `tests/unit/test_generator_seeds.py`: the expression, microbiome and protein
+generators each separate the biology from the cohort drawn against it, and the compound, image and
+structure ones carry a single seed.
+
+The point the first attempt missed: **hash the subject matter, not everything written.** A digest
+over the whole directory passed with the old compound walk in place, because the simulated activity
+column differed even though the molecules did not. Each row now names the files that hold the
+subject — the expression matrix, the taxon table, the FASTA, the images, the chains — and the
+compound row compares the SMILES themselves. Put the old walk back and the compound row fails,
+which is how the test was checked.
+
+## 280. What the consistency column is worth, by the pairs behind it
+
+Re-running the substitution sweep on real chemistry, now that a seed is a cohort, changed its
+answer. The old figure was 62 of 840 substitutions called consistent on a shuffled target, 7%, and
+it came from twelve shuffles of one set of molecules. Over genuine chemistries the share is 17% at
+48 compounds a series, 21% at 120 and 33% at 180 — it goes **up** with the size of the cohort,
+which is the opposite of what more data should do to a false claim.
+
+Broken down by the pairs behind each substitution, over 24 generated chemistries with the activity
+shuffled, it is not mysterious: **31% of three-pair substitutions were called consistent, 28% at
+four, 14% at five, 7 to 22% at six to nine, and 0 of 25 at ten or more.** Noise alone passes
+`abs(mean) > sd` 22.5% of the time at three draws, 13.9% at four, 5.8% at six, 1.1% at ten and
+never at twenty, so the rule is weak at three by arithmetic, and a little weaker still here because
+pairs sharing a compound are not independent draws. What rises with the cohort is the number of
+substitutions sitting at the floor `minimum_pairs` allows, not the quality of any one of them.
+
+The rule stays — decision 259 already put `same_direction` beside it, and both answers are worth
+having — but the engine now prices it. The report says under the table that a yes on three pairs is
+close to a coin toss, with the measured shares, and the field description and the property's own
+docstring carry the same numbers. A claim a reader cannot weigh is worse than no claim, and the
+pair count was already in the table beside it.
+
+## 281. A fold that cannot be scored says so, instead of turning the run into nan
+
+Re-running the shuffled-target sweep on real chemistry (decision 278's seeds) came out clean on the
+regression side: **nothing called a finding in any of 36 runs**, six combinations of estimator and
+feature set over six dead cohorts, mean scores from -2.270 to -0.118. The classification side did
+not, and on the way to measuring it a plainer fault turned up.
+
+Two of eight dead cohorts reported `The model scores nan, a model with no features scores 0.500`.
+The cause is in `score_predictions`: an AUROC needs both classes, and a fold whose held-out
+compounds are all one class returns nan, which `np.mean` then spreads over the run's mean, lowest
+and highest. Splitting folds by Bemis-Murcko scaffold is what brings it about — a scaffold's
+compounds can sit on one side of the threshold together — so it is not a rare accident on a
+realistic cohort.
+
+The mean, lowest and highest are now taken over the folds that could be scored, and `Performance`
+carries `folds_scored` and `folds_unscorable` beside them. A run with one unscorable fold says
+"1 fold of 5 held out compounds that were all one class, so no auroc could be taken there", names
+scaffold splitting as the reason, prints "not scored" in that row of the fold table, and adds "over
+the 4 of 5 folds that could be scored" to the summary line. Where no fold can be scored the warning
+says there is nothing to read as performance either way, and `beats_baseline` and `beats_shuffled`
+are false rather than a comparison against nan, which used to come out false by accident.
+
+The classification false-positive rate is a separate question and is written up in TEST_RESULTS
+rather than fixed here: at the engine's own settings a dead target was called a finding in 2 of 8
+cohorts, where regression managed 0 of 36. The next thing to measure is whether three shuffled
+repeats is enough of a control for a statistic as variable as an AUROC over five scaffold folds.
+
+## 282. The shuffled control is reported as a span, because three repeats is thin
+
+Decision 281 left the classification false-positive rate open. Measured: a single shuffled-label
+AUROC over five scaffold folds on 48 compounds ran from **0.20 to 0.79** across twenty repeats, on
+every one of eight cohorts whose labels carried nothing. `beats_shuffled` asks whether the model
+beats the HIGHEST repeat by 0.05, so the verdict depends on how many shuffles were drawn.
+Resampling those twenty, a dead target is called a finding **20% of the time at three repeats, 13%
+at five, 7% at ten and 4% at twenty**.
+
+Three is the default. Rather than pick a new one for everybody and triple the cost of every run,
+the engine now says what the control was: `Performance.shuffled_lowest` and `.shuffled_highest`
+beside the mean, the span in the report's performance bullets, and a warning where the repeats span
+more than `CLEARLY_BETTER`, the margin they are compared by. The margin is the natural yardstick
+here — if the control moves further than the amount that decides the verdict, the verdict is about
+which shuffle landed highest — so no new constant was invented. The warning carries the four
+measured rates so a reader can decide whether to raise `shuffled_repeats`.
+
+Found on the way: `shuffled_scores` averaged a fold with no AUROC into its repeat, the same fault
+as decision 281 and in the same shape. A repeat is now the mean over its scorable folds, and a
+repeat with none is dropped rather than carried as nan — which had been poisoning `max(shuffled)`
+and could make `beats_shuffled` false for a reason nobody could see.
+
+## 283. A fold with no score carries None, not nan, because a result has to be JSON
+
+Decision 281 left the nan in place and worked around it. That was not enough: `FoldScore.score` is
+part of the stored result, and **`json.dumps(result, allow_nan=False)` raises on it**, which is why
+the figure layer already guards with that flag.
+
+What actually happened on the way to storage is worse than an unreadable document. Pydantic writes
+a nan as `null`, which the worker's own comment says, so a run with one unscorable fold stored a
+fold whose score was `null` with nothing saying why — and where the mean itself was nan, the stored
+`Performance` had `mean`, `lowest` and `highest` all `null` against fields typed `float`. **Reading
+that run back raises three validation errors**, so the API, the dashboard and the figures could not
+load it at all. A result that cannot be read is a run lost, not a run with a gap in it.
+
+`score_predictions` now returns `None` where an AUROC cannot be taken, `FoldScore.score` is
+`float | None`, and the report prints "not scored" for it. The test for an unscorable fold now
+dumps the whole result with `allow_nan=False` as part of its assertions, so the hole cannot reopen
+quietly.
+
+Where no fold at all can be scored the run is refused rather than reported, because a result with
+no score in it is nothing a reader can use. Reaching that on generated data takes an arrangement
+where every fold's held-out compounds are one class while every training part still holds both —
+two whole scaffolds entirely above the threshold, say — and the existing "a training fold holds
+only one class" refusal catches the near misses first, so the test reaches it by making the scoring
+function return None. `Performance.mean` is therefore always a number, and the `scored` property
+decision 281 added is gone again: it could only ever have answered for an in-memory result, since a
+stored one with a null mean does not load.
+
+The same question was asked of the other engines that average a per-fold score. The biomarker engine
+is clean and was already careful: `grouped_folds` refuses before splitting when a class has fewer
+subjects than folds, and refuses again if any split comes out single-class, so `roc_auc_score` is
+never handed one class. The per-row nans in the microbiome and linear-model tables are deliberate
+and gated by a `testable` mask, which is the right pattern: a row that could not be tested, in a
+table whose other rows were.
+
+## 284. Every result is checked against the schema that has to read it back
+
+Decision 283 fixed the one engine where a nan was known to arise. The general question — which
+other `float` field in which other result could receive one — cannot be answered by reading the
+code, so the check moved to the place every result passes through. `stored_form` in
+`nexus/experiments/worker.py` takes the result the engine produced, serialises it the way the
+worker stores it, and validates that document against the result's own schema before the run is
+written. Where it does not read back, the run fails with the field count and pydantic's own message
+instead of being stored as something nobody can open.
+
+It costs one validation per run and it covers every engine written from here on, including ones
+that do not exist yet, which is the argument for putting it at the boundary rather than in each
+engine. `tests/unit/test_worker_results.py` covers the three cases: a result that reads back is
+returned as stored, a nan in a field typed `float` is refused, and a nan in a field that allows
+nothing is stored as nothing — which is the shape the fix in decision 283 took.
+
+## 285. The imaging ratio that could not be taken, and the comparison that could not be run
+
+Reading the lines no test reaches in the four lowest-covered modules landed on
+`signal_to_noise`, which returned `float("nan")` where a plane held no foreground or no background
+and `float("inf")` where the background had no spread. After decision 283 that is a run nothing can
+read, so both now return `None` and `ImageQuality.signal_to_noise` is optional.
+
+**The `inf` guard had never fired, and could not.** The standard deviation of identical floats is
+not zero — on a plane whose background is an even 0.3 it comes out around 5e-17 — so `spread == 0.0`
+was False and the ratio came out as **1.08e16, a number with no meaning, reported to the reader as a
+measurement**. The floor is now the machine's own epsilon, `np.finfo(np.float64).eps * max(1,
+|background mean|)`, which is a property of the arithmetic rather than a threshold anyone chose. The
+tiled path in `tiling.py` carried the same `== 0.0` test and now carries the same floor.
+
+Following the missing ratio through the engine found two more faults of the same family:
+
+- `_compare` called `float()` on every image's value, so a measure one image did not carry raised
+  `TypeError` and killed the run. Images without the measure are now left out of both sides rather
+  than counted as zero, a side with fewer than two left takes the measure out of the test, and
+  `MeasureComparison.images_compared` says how many were behind it.
+- `MeasureComparison.p_value` and `q_value` were set to `float("nan")` for a measure the test could
+  not be run on — the case the engine already warned about in words. That nan reached the stored
+  result, so a grouped imaging run with an untestable measure was one of the runs decision 283
+  describes, and it reached the figure spec too, **where `apps/dashboard/figures.py` refuses a spec
+  holding a nan**: the chart simply did not render. Both are optional now, the chart draws such a
+  measure in grey as "not tested" with its own line in the subtitle, and the test compiles the spec
+  through `vl_convert` after a strict `json.dumps`.
+
+The lesson generalises past this engine: `== 0.0` on a measured spread is not a guard, and a nan put
+in a result to mean "not measurable" is a run that cannot be opened. Where a number cannot be taken,
+the field says nothing instead.
+
+## 286. The same question asked of every nan in the codebase
+
+`grep -rn 'float("nan")\|float("inf")' nexus apps` finds 30 places. Most are working values inside a
+calculation, where a nan is the right answer and never leaves the function. The ones that matter are
+those handed to a result field typed `float`, because of decision 283: pydantic writes them as null
+and the run then cannot be read back.
+
+Found and fixed in the survival engine, which had the largest share:
+
+- `HazardEffect.statistic` and `.p_value` were nan wherever the standard error came out at zero —
+  the same condition that already left `lower` and `upper` as None, so the pattern was half applied
+  in one model. Four sites, now None.
+- `AssumptionCheck.global_statistic` and `.global_p_value` were nan where there was nothing to test,
+  and `ProportionalHazards` carried them as `float` through to the result.
+- The hazard-ratio figure defaulted a missing p-value to nan — `float(effect.get("p_value",
+  float("nan")))` — which put a nan in the spec that the dashboard's strict check refuses, so the
+  whole chart went missing rather than one tooltip. A term with no p-value now sorts last and draws
+  without one.
+
+Left alone deliberately: `KaplanMeier.median` is nan where a curve never reaches a half, and the
+observed-over-expected ratios are nan where a group expected no events, but both are properties
+computed on the way to a report rather than fields of a stored result; the microbiome tables' nans
+are per-row and gated by a `testable` mask, which is the pattern to copy. The worker's check from
+decision 284 is what makes the remaining ones safe: anything that does reach a result and cannot be
+read back now fails loudly at the boundary rather than quietly in storage.
+
+## 287. A share of nothing printed with a minus sign
+
+Reading the ten demo reports again after the day's engine work, two of them carried the sentence
+"-0.0% of the eigenvalue total is negative". The arithmetic was right and the sign was not:
+`-values[values < 0].sum()` negates the sum of an empty selection, and in floating point that is
+negative zero, which carries its sign all the way through the division and into the report.
+
+It only shows where a set of distances is exactly flat, with no negative eigenvalue at all, which
+is the best case rather than a strange one: the protein sequence map and the structure comparison
+map both land there on the demo data. The simplex in
+`tests/unit/test_ordination.py::test_structure_a_plane_cannot_hold_shows_in_the_axes` was already
+such a case, and its assertion was `pytest.approx(0.0, abs=1e-9)`, which a negative zero passes.
+
+Two changes. `principal_coordinates` in `nexus/engines/ordination.py` returns a plain `0.0` where
+nothing is negative, rather than the negation of an empty sum. And since a reader being told that
+0.0% of something is negative learns nothing, `_eigenvalue_note` in `nexus/figures/specs.py` now
+writes "No eigenvalue is negative, so the page holds the distances as they are." in that case; both
+ordination figures share it, which also ends the slight difference in wording that had grown
+between them.
+
+The new tests are `test_the_negative_share_of_a_flat_arrangement_is_not_a_negative_zero` and
+`test_a_map_losing_nothing_says_so_instead_of_printing_minus_zero`. The first is pinned to the
+simplex rather than to a ring: a ring of four points keeps a negative eigenvalue of about 1e-16,
+whose share is a small positive number, so the ring never showed the fault.
+
+## 288. A run that does not repeat
+
+Provenance is only worth keeping if the same input gives the same answer, and nothing had ever
+asked whether it does. So every kind was run a second time on the dataset version and configuration
+it had already run on, and the two stored results were compared field by field.
+
+Nine of the ten repeat exactly. `compound_activity` did not: 39 fields differed, all of them in the
+last two or three digits — `performance.mean` −0.45439528166915083 against −0.45439528166915055,
+every fold score, both domain scores, all five extra metrics, and the shuffled control's mean,
+lowest and highest.
+
+The cause is in `nexus/engines/biomarkers/modelling.py`, which gets it right: after fitting a
+forest it sets `n_jobs=1`, on the grounds that starting threads costs more than predicting a few
+hundred samples. The activity engine never did, so its forest predicted on every core, and
+scikit-learn accumulates each thread's trees into one array as the threads finish. Addition in
+floating point is not associative, so the order the threads happen to finish in moves the last
+digits of every prediction, and from there every score computed on them.
+
+Measured in one process, `evaluate` twice over gave identical predictions and identical fold
+scores, and two fits of the same data gave identical trees: the wobble is between processes, not
+within one, which is what a thread-ordering difference looks like.
+
+`fit_estimator` in `nexus/engines/activity/analysis.py` now fits and then takes the model off its
+threads, for the fold models and the final one alike. With it, two fresh runs of all ten kinds are
+identical field for field; with the one line disabled again, the same comparison gives the same 39
+fields. Nothing is lost: the threads are still used for the fitting, which is the expensive half.
+
+What it changed for a reader: nothing. Masking the run id, the activity report was byte-identical
+over eight repeats before the fix, and no boolean in the result ever differed, because every number
+a report prints is rounded well above the digit that moved. The reason to fix it is that a stored
+result is served through the API and compared between runs, where "nearly the same" is not the same.
+
+## 289. Checking that what is stored is still there
+
+Every run-scoped endpoint was asked for every stored run: 516 runs, the six per-run endpoints and
+every figure of each in all three formats, 6,732 answers. All but ten were 200. The ten were five
+runs answering 500 on `/report` and `/export`, with `Stored object <digest> is missing`.
+
+They are old runs, all from 2026-12-22, and the objects are genuinely gone rather than misnamed.
+What made it worth more than deleting five rows is how quiet it was: the runs still answer on
+`/`, `/results`, `/figures` and `/entities`, every figure still draws, and the dashboard shows
+them like any other run. The result lives in the database and only the report lives in the object
+store, so losing the store's half shows up nowhere until a reader asks for it.
+
+So `nexus check-storage` now exists, over a new `audit_storage` in `nexus/core/integrity.py`. It
+walks every stored object the database names — dataset files, run reports, the CSV tables behind a
+result, and trained models — and checks each is present and that its content still hashes to the
+digest it is keyed by. `--quick` skips reading the content, which is the slow half. It reports what
+each broken object belonged to, and because objects are keyed by content, how many records name the
+same one.
+
+Run here it found 18, not the 5 the API walk showed: the five reports, four dataset files, and
+**nine trained models**, three each from three runs of 2026-12-22. The models are the ones that
+matter — an external-validation run loads a stored model — and nothing anywhere said they were
+gone.
+
+`verified_path` in the store split into `existing_path`, which checks the object is there, and
+`verified_path`, which also reads it; the fast half is what `--quick` uses, and the hashed half now
+compares against the path's own name rather than re-matching the key.
+
+A missing object stays a 500 at the API. A 404 would tell the reader there is no such report, when
+in fact the report existed and its bytes are gone; that is a fault on this side, and it should read
+like one.
+
+## 290. A refusal that names the column but not the ones that exist
+
+The reading passes have been through the figures, the reports, the command help, the API
+documentation, the settings and every claim. The refusals had not been read, so all 161 of them in
+`nexus` and `apps` were pulled out by walking the syntax tree for calls to the error classes and
+read as one list.
+
+Most are specific and say what to do. One family did not: **"The metadata has no column 'x'"**,
+sixteen places across the microbiome, survival and imaging engines. It tells a reader what they
+typed, which they know, and nothing about what is there. The table route next door had it right
+all along: "This run has no table named 'x'. It has: ...".
+
+`no_such_column` in `nexus/core/text.py` writes that sentence once: the name asked for, the nearest
+matches from `difflib` where there is one, and the columns that exist, twelve of them and a count
+of the rest. It takes `purpose` for the sites that said what the column was wanted for ("to test as
+a gradient", "to cross"), `where` for a table that is not the metadata, and a list of names for the
+one site that collects every missing covariate before refusing.
+
+So a run that asks for `batchh` now reads: `The metadata has no column 'batchh'. Did you mean
+'batch'? It has: batch, condition, event, subject_id, time_to_event.`
+
+It lives in `core/text.py` rather than `engines/reporting.py` because it is a refusal rather than a
+report block, and the imaging engine's version takes the union of the images' own metadata keys
+rather than a frame's columns.
+
+## 291. Every engine says which schema its result is written with
+
+Decision 284 put a guard at the boundary: the worker serialises each result and validates it
+against `type(result)` before storing the run. That catches a result that cannot be read back, but
+it can only ask the question while the engine is running, because nothing anywhere said which schema
+a stored result belongs to. Re-reading an old run meant guessing, and re-rendering its report was
+the only way to find out.
+
+So `Engine` now declares `result_type` beside `kind`, `modality` and `config_type`, and all twelve
+engines fill it in. Two things follow.
+
+The worker compares the result it is handed against the kind's declared type, so an engine returning
+a different model than it declares is refused rather than stored: a reader loading that run would
+reach for the wrong schema and the run would look fine until someone opened it. A kind no engine
+answers for keeps the old behaviour, since there is nothing to compare against.
+
+And `nexus check-storage` now reads every stored result back through its engine's schema beside
+checking the objects. Here that is 516 results, of which **one** no longer fits: the
+`compound_activity` run of 2026-12-22 that pre-dates the applicability domain. The command names it
+and says plainly that a result stored before a field existed cannot be read by today's code, that
+the report written at the time is stored beside it, and that its provenance names the code version.
+It does not fail on it, because that is schema evolution rather than damage; it fails only on a
+missing object.
+
+Three tests hold the declarations honest: every engine declares a pydantic model, the model it
+declares is one its `run` actually constructs (read off the source, which covers all twelve in
+hundredths of a second), and no two engines share a schema, which would make a stored result
+ambiguous to read back.
+
+## 292. Every setting run twice, to find out whether it reaches the result
+
+Nothing had ever asked the simplest question about a configuration: does changing it change the
+answer? A setting that reaches nothing is either dead code or a promise to the reader that the
+engine does not keep, and no test catches it, because a test names the setting it is about.
+
+So all **158 configuration fields** across the twelve engines were swept. For each one the engine
+ran twice on the same cohort, once at the default and once at a value the validator accepts, and
+the two results were flattened and diffed field by field. Where a field needs company to mean
+anything — `monte_carlo_draws` needs the drawn test, `break_simulations` needs a period break to
+search for — the pair ran with that company in both halves, so the diff is the field's own doing.
+
+Every field that a cohort can exercise moves the result. The sweep's own lesson is that a field
+which moves nothing usually says more about the cohort than the code, and each one had to be
+chased down before it could be dismissed: `equal_depth=False` where the groups were already read
+to the same depth, `minimum_depth=1` where no sample was near the floor, `max_e_value=1e-20` where
+the worst hit was 1e-43, `use_flat_field=False` where the dataset carries no flat field,
+`exclude_border_objects=False` where the generator draws no object touching the border, and
+`bootstrap_samples`/`permutation_repeats` on a cohort the model separates perfectly, where the
+interval is `None` by design and every permutation importance is exactly zero. Each was re-run in
+the direction that fires, and each then moved the result.
+
+Two real faults came out of it, and they are decisions 293 and 294. The sweep itself is not a test:
+it takes about an hour and most of its value is in choosing the values, which a stored list would
+let go stale. It is recorded in `docs/TEST_RESULTS.md` so the next pass knows what was asked.
+
+## 293. A one-sided contrast died inside the metrics
+
+`ExternalValidationConfig` lets a cohort name the contrast its own way: another group writes
+`smoker`/`non-smoker` where the model was fitted on `case`/`control`. Each side falls back to the
+model's own name when it is not given. Name only one of them, with the name the model already uses
+for the other side, and both sides read as the same class — every sample lands as a positive, and
+the run died at `recall, specificity = tp / (tp + fn), tn / (tn + fp)` with a bare
+`ZeroDivisionError: division by zero`. Nothing in that said what the caller had done.
+
+The engine now refuses it by name, saying which value both sides read as and whether both were given
+or one was taken from the model, and that the fix is to name both classes or neither.
+`prepare` carries the same refusal as a backstop for any other caller, since it is the function that
+turns two class names into labels; both engines refuse earlier in their own words, so the backstop is
+tested directly rather than through a run.
+
+Worth keeping: this was reachable only because the two names come from two places. A validator can
+check the pair it is given, and `BiomarkerConfig` does, but it cannot see the half that arrives from
+a stored model.
+
+## 294. A deviation limit that decides nothing now says so
+
+`StructureConfig.max_rmsd` reads, in full, "Angstrom. Pairs above this are reported but not treated
+as the same fold." Under the default pairing it decides nothing whatever: residues paired by shape
+have a TM-score, and `same_fold` is `score >= min_tm_score if score is not None else deviation <=
+max_rmsd`. Only a sequence pairing reaches the deviation. Setting it to 1.0 angstrom on chains
+paired by shape moved not one field of the result, and nothing anywhere said why.
+
+The description now says which pairing reads it, as `min_tm_score`'s already did. More usefully, a
+run that was given a value away from the default while pairing by shape says in its warnings that
+the setting decided nothing, names the threshold that did, and says which pairing would have let the
+deviation decide. A reader who has to discover that by changing a number and watching nothing happen
+has been let down twice.
+
+## 295. An independent-set run that drew nothing, and a distance nobody could measure
+
+Three faults in `compound_activity_validation`, all found by reading the lines the suite never
+reaches after decision 292's sweep, and all in one path.
+
+**The predictions were built and thrown away.** The engine passes `predictions=prediction_rows(...)`
+into `ActivityValidationResult`, which never declared the field. Pydantic ignores what a model does
+not declare, so the rows went nowhere, and `figures_for` — which asks for `activity_fit` with a
+title of its own, "Measured against predicted, on an independent compound set" — found an empty list
+and drew nothing. An independent-set run has had **no figure at all** since the figure layer was
+written. The field exists now; the scatter draws, and on the generated pair it shows exactly what
+decision 128's measurement said in numbers: every prediction within a tenth of 5.7 whatever the
+compound really is, r² −1.39, the order transferring and the scale not.
+
+**A model fitted on more than 2,000 compounds broke the run.** The model stores its training
+structures only up to `STORED_STRUCTURES`; past that `training_smiles` is None, and `_domain` filled
+`median_similarity` and `lowest_similarity` with `float("nan")` against fields typed `float`. That is
+the family of decision 281: the nan reaches the database as null and fails the schema that has to
+read it back, so `stored_form` refuses the whole run. Validating such a model could not complete. The
+fields are `float | None` now, the report says the distance was not measured rather than printing
+"n/a" beside a count of nothing, and the fix follows the shape that family settled on. The earlier
+sweep grepped for `float("nan")` and missed this one, because it reads the value through a helper two
+calls away from the field it lands in.
+
+**An unknown distance was drawn as a distant one.** `prediction_rows` guards the prediction with
+`np.isfinite` and not the similarity, and `activity_fit` read `inside_domain` as a plain boolean, so
+every compound of such a run was coloured and counted "outside the domain, where a prediction is
+extrapolation". That is a claim about chemistry nobody measured. `nearest_similarity` and
+`inside_domain` are optional now, the figure has a third category in the reserved grey, and its
+subtitle says the model carries no training structures rather than counting compounds into a domain
+it cannot see.

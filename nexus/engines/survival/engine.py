@@ -1,23 +1,29 @@
 """The survival engine."""
 
+import csv
+import io
 from collections.abc import Mapping, Sequence
 from typing import Any, ClassVar
 
 import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
+from pydantic import BaseModel
 from scipy import stats
 
 from nexus.core.errors import InvalidInputError
+from nexus.core.text import no_such_column
 from nexus.datasets.expression import load_expression
 from nexus.datasets.manifest import DatasetManifest, Modality
 from nexus.engines.base import EngineConfig, EngineInputs, EngineOutput
 from nexus.engines.biomarkers.preprocessing import to_log2
 from nexus.engines.reporting import (
     BANNER,
+    agree,
     bullets,
     dataset_section,
     escape,
+    many,
     number,
     reproducibility_section,
     table,
@@ -154,7 +160,8 @@ def _times_of(values: pd.Series, column: str) -> NDArray[np.float64]:
     missing = int(numbers.isna().sum())
     if missing:
         raise InvalidInputError(
-            f"{missing} samples have no number in {column!r}. A time to an event is needed for "
+            f"{many(missing, 'sample')} {agree(missing, 'has', 'have')} no number in {column!r}. "
+            "A time to an event is needed for "
             "every sample; a sample with no follow-up at all belongs out of the dataset, not in "
             "it as a zero.",
             [{"code": "missing_times", "column": column, "samples": missing}],
@@ -188,7 +195,31 @@ def _one_row_each(
     return np.asarray(sorted(first.values()), dtype=np.int64)
 
 
-def _curve_of(name: str, times: NDArray[np.float64], events: NDArray[np.int64]) -> GroupCurve:
+def _kept_places(total: int, cap: int) -> NDArray[np.int64]:
+    """Which of `total` places to keep, at most `cap` of them, first and last among them.
+
+    Taking the first `cap` of a curve's changes cut it off in the middle of the follow-up, which
+    draws as a curve that simply ends. Thinning keeps the shape over the whole study and loses
+    detail instead; every change is in curves.csv either way.
+    """
+    if total <= cap:
+        return np.arange(total, dtype=np.int64)
+    places = np.linspace(0, total - 1, cap).round().astype(np.int64)
+    return np.unique(places)
+
+
+def _curve_table(rows: Sequence[Sequence[object]]) -> bytes:
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, lineterminator="\n")
+    writer.writerow(["curve", "time", "survival", "lower", "upper", "at_risk", "events"])
+    writer.writerows(rows)
+    return buffer.getvalue().encode()
+
+
+def _curve_of(
+    name: str, times: NDArray[np.float64], events: NDArray[np.int64]
+) -> tuple[GroupCurve, list[list[object]]]:
+    """The curve as the result carries it, and every change of it for curves.csv."""
     estimate: SurvivalCurve = kaplan_meier(times, events)
     steps = [
         CurveStep(
@@ -199,9 +230,22 @@ def _curve_of(name: str, times: NDArray[np.float64], events: NDArray[np.int64]) 
             at_risk=int(estimate.at_risk[index]),
             events=int(estimate.events[index]),
         )
-        for index in range(min(len(estimate.times), _REPORTED_STEPS))
+        for index in _kept_places(len(estimate.times), _REPORTED_STEPS)
     ]
-    stopped = np.sort(times[events == 0])[:_REPORTED_STEPS]
+    ended = np.sort(times[events == 0])
+    stopped = ended[_kept_places(len(ended), _REPORTED_STEPS)]
+    rows: list[list[object]] = [
+        [
+            name,
+            float(estimate.times[index]),
+            float(estimate.survival[index]),
+            float(estimate.lower[index]),
+            float(estimate.upper[index]),
+            int(estimate.at_risk[index]),
+            int(estimate.events[index]),
+        ]
+        for index in range(len(estimate.times))
+    ]
     median = estimate.median
     return GroupCurve(
         name=name,
@@ -213,7 +257,7 @@ def _curve_of(name: str, times: NDArray[np.float64], events: NDArray[np.int64]) 
         censored=[
             CensoredMark(time=float(time), survival=estimate.at(float(time))) for time in stopped
         ],
-    )
+    ), rows
 
 
 def _covariate_design(
@@ -224,7 +268,7 @@ def _covariate_design(
     names: list[str] = []
     for name in config.numeric_covariates:
         if name not in metadata.columns:
-            raise InvalidInputError(f"The metadata has no column {name!r}")
+            raise InvalidInputError(no_such_column(name, metadata.columns))
         values = pd.to_numeric(metadata[name], errors="coerce")
         if values.isna().any():
             raise InvalidInputError(f"The covariate {name!r} is not numeric for every sample")
@@ -233,7 +277,7 @@ def _covariate_design(
         names.append(name)
     for name in config.categorical_covariates:
         if name not in metadata.columns:
-            raise InvalidInputError(f"The metadata has no column {name!r}")
+            raise InvalidInputError(no_such_column(name, metadata.columns))
         levels = sorted(metadata[name].astype(str).unique())
         if len(levels) < 2:
             raise InvalidInputError(f"The covariate {name!r} has one level, so it explains nothing")
@@ -321,7 +365,7 @@ def _time_varying(
         )
     for name in (column, *config.time_varying_covariates):
         if name not in metadata.columns:
-            raise InvalidInputError(f"The metadata has no column {name!r}")
+            raise InvalidInputError(no_such_column(name, metadata.columns))
     measured_at = _times_of(metadata[column], column)
     order = {name: index for index, name in enumerate(dict.fromkeys(subjects))}
     index_of = np.asarray([order[name] for name in subjects], dtype=np.intp)
@@ -366,7 +410,9 @@ def _time_varying(
     )
     if fit.dropped_measurements:
         warnings.append(
-            f"{fit.dropped_measurements} samples were measured after their person's follow-up "
+            f"{many(fit.dropped_measurements, 'sample')} "
+            f"{agree(fit.dropped_measurements, 'was', 'were')} measured after their person's "
+            "follow-up "
             "had ended, or twice at one moment, so nothing could be at risk under them and they "
             "were left out of the time-varying model."
         )
@@ -385,10 +431,8 @@ def _time_varying(
                 hazard_ratio=float(np.exp(coefficient)),
                 lower=float(np.exp(coefficient - 1.96 * error)) if error > 0 else None,
                 upper=float(np.exp(coefficient + 1.96 * error)) if error > 0 else None,
-                statistic=float(coefficient / error) if error > 0 else float("nan"),
-                p_value=float(2.0 * stats.norm.sf(abs(coefficient / error)))
-                if error > 0
-                else float("nan"),
+                statistic=float(coefficient / error) if error > 0 else None,
+                p_value=float(2.0 * stats.norm.sf(abs(coefficient / error))) if error > 0 else None,
                 direction="shorter" if coefficient > 0 else "longer",
             )
         )
@@ -412,6 +456,7 @@ class SurvivalEngine:
     kind: ClassVar[str] = "survival_analysis"
     modality: ClassVar[Modality] = Modality.TRANSCRIPTOMICS
     config_type: ClassVar[type[EngineConfig]] = SurvivalConfig
+    result_type: ClassVar[type[BaseModel]] = SurvivalResult
 
     def run(self, config: SurvivalConfig, inputs: EngineInputs) -> EngineOutput:
         inputs.report_stage("loading")
@@ -428,7 +473,7 @@ class SurvivalEngine:
         metadata = data.metadata
         for column in (config.time_column, config.event_column):
             if column not in metadata.columns:
-                raise InvalidInputError(f"The metadata has no column {column!r}")
+                raise InvalidInputError(no_such_column(column, metadata.columns))
         times = _times_of(metadata[config.time_column], config.time_column)
         events = _events_of(metadata[config.event_column], config.event_column, config.event_value)
         if int(events.sum()) < config.minimum_events:
@@ -445,12 +490,13 @@ class SurvivalEngine:
         subjects: list[str] = []
         if subject_column:
             if subject_column not in metadata.columns:
-                raise InvalidInputError(f"The metadata has no column {subject_column!r}")
+                raise InvalidInputError(no_such_column(subject_column, metadata.columns))
             subjects = metadata[subject_column].astype(str).tolist()
         repeated = bool(subjects) and len(set(subjects)) < len(subjects)
         if repeated:
             warnings.append(
-                f"{len(metadata)} samples come from {len(set(subjects))} people, and every "
+                f"{many(len(metadata), 'sample')} {agree(len(metadata), 'comes', 'come')} from "
+                f"{many(len(set(subjects)), 'person', 'people')}, and every "
                 "part of this run counts a person once: the curves and the log-rank test take "
                 "one row per person, and the hazard ratios and the feature screen add a "
                 "person's rows together before they square them. The competing-risks "
@@ -466,14 +512,14 @@ class SurvivalEngine:
             rows = _one_row_each(subjects, times, events, config.time_column, config.event_column)
 
         inputs.report_stage("curves")
-        overall = _curve_of(
+        overall, curve_rows = _curve_of(
             "all subjects" if repeated else "all samples", times[rows], events[rows]
         )
         curves: list[GroupCurve] = []
         comparison: GroupComparison | None = None
         if config.group_column:
             if config.group_column not in metadata.columns:
-                raise InvalidInputError(f"The metadata has no column {config.group_column!r}")
+                raise InvalidInputError(no_such_column(config.group_column, metadata.columns))
             labels = metadata[config.group_column].astype(str).to_numpy(dtype=np.str_)
             if repeated and len(
                 {(subject, label) for subject, label in zip(subjects, labels.tolist(), strict=True)}
@@ -501,7 +547,7 @@ class SurvivalEngine:
                     "little that reading them apart does not."
                 )
             chosen = np.isin(labels[rows], wanted)
-            curves = [
+            built = [
                 _curve_of(
                     name,
                     times[rows][labels[rows] == name],
@@ -509,6 +555,9 @@ class SurvivalEngine:
                 )
                 for name in wanted
             ]
+            curves = [curve for curve, _ in built]
+            # The whole curve of every group, so nothing the thinning drops is lost.
+            curve_rows = [row for _, group_rows in built for row in group_rows]
             thin = [curve.name for curve in curves if curve.events < 5]
             if thin:
                 warnings.append(
@@ -611,10 +660,10 @@ class SurvivalEngine:
                         hazard_ratio=float(np.exp(coefficient)),
                         lower=float(np.exp(coefficient - 1.96 * error)) if error > 0 else None,
                         upper=float(np.exp(coefficient + 1.96 * error)) if error > 0 else None,
-                        statistic=float(coefficient / error) if error > 0 else float("nan"),
+                        statistic=float(coefficient / error) if error > 0 else None,
                         p_value=float(2.0 * stats.norm.sf(abs(coefficient / error)))
                         if error > 0
-                        else float("nan"),
+                        else None,
                         direction="shorter" if coefficient > 0 else "longer",
                         separated=fit.separated,
                     )
@@ -673,7 +722,7 @@ class SurvivalEngine:
                         upper=float(np.exp(subfit.upper[index])),
                         statistic=float(subfit.coefficients[index] / subfit.standard_errors[index])
                         if subfit.standard_errors[index] > 0
-                        else float("nan"),
+                        else None,
                         p_value=float(
                             2.0
                             * stats.norm.sf(
@@ -681,7 +730,7 @@ class SurvivalEngine:
                             )
                         )
                         if subfit.standard_errors[index] > 0
-                        else float("nan"),
+                        else None,
                         direction="shorter" if subfit.coefficients[index] > 0 else "longer",
                     )
                     for index, name in enumerate(names)
@@ -794,11 +843,15 @@ class SurvivalEngine:
                         for index, name in enumerate(examined.names)
                         if np.isfinite(examined.statistic[index])
                     ],
-                    global_statistic=float(examined.global_statistic),
-                    global_p_value=float(examined.global_p_value),
+                    global_statistic=examined.global_statistic,
+                    global_p_value=examined.global_p_value,
                     degrees=examined.degrees,
                 )
-                moved = [term.name for term in assumption.terms if term.p_value < _SIGNIFICANT]
+                moved = [
+                    term.name
+                    for term in assumption.terms
+                    if term.p_value is not None and term.p_value < _SIGNIFICANT
+                ]
                 if moved:
                     warnings.append(
                         f"The hazard ratio did not hold still over the follow-up for "
@@ -1008,7 +1061,7 @@ class SurvivalEngine:
                             transform=config.assumption_transform,
                         ).p_value[0]
                         if config.test_assumption and not single.separated
-                        else float("nan")
+                        else None
                     )
                     features.append(
                         HazardEffect(
@@ -1027,14 +1080,17 @@ class SurvivalEngine:
                             q_value=float(adjusted[index]),
                             direction="shorter" if score[index] > 0 else "longer",
                             separated=single.separated,
-                            assumption_p_value=None if np.isnan(held) else float(held),
+                            assumption_p_value=(
+                                None if held is None or np.isnan(held) else float(held)
+                            ),
                         )
                     )
                 found = int((adjusted < _SIGNIFICANT).sum())
                 if found == 0:
                     warnings.append(
                         f"No feature is associated with the time to the event once the "
-                        f"{tested} tests are corrected for. The strongest is reported anyway, "
+                        f"{many(tested, 'test')} {agree(tested, 'is', 'are')} corrected for. "
+                        "The strongest is reported anyway, "
                         "and it is what the strongest of that many tests looks like when "
                         "nothing is there."
                     )
@@ -1098,7 +1154,18 @@ class SurvivalEngine:
             if tested
             else "Screen: none was asked for",
         ]
+        drawn = [overall, *curves]
+        thinned = [curve for curve in drawn if len(curve.steps) < curve.step_count]
+        if thinned:
+            named = ", ".join(repr(curve.name) for curve in thinned)
+            warnings.append(
+                f"Thinned to {_REPORTED_STEPS} steps: {named}. Those change more often than a "
+                "result carries, so the steps are spread evenly over the follow-up rather than "
+                "cut off part way through it. The shape is the estimate's own, and curves.csv "
+                "holds every change."
+            )
         return EngineOutput(
+            tables={"curves": _curve_table(curve_rows)},
             result=SurvivalResult(
                 sample_count=len(times),
                 subject_count=len(set(subjects)),
@@ -1122,7 +1189,7 @@ class SurvivalEngine:
                 methods=methods,
                 warnings=warnings,
                 limitations=list(LIMITATIONS),
-            )
+            ),
         )
 
     def render_report(
@@ -1199,6 +1266,16 @@ def _curve_lines(parsed: SurvivalResult) -> list[str]:
             ],
         ),
         "",
+        *(
+            [
+                "Every change of every curve is in "
+                "`/api/v1/runs/{run_id}/tables/curves.csv`; a curve that changes more often than "
+                "a result carries is thinned evenly over the follow-up for the figure.",
+                "",
+            ]
+            if any(len(curve.steps) < curve.step_count for curve in parsed.curves)
+            else []
+        ),
     ]
 
 
@@ -1322,7 +1399,8 @@ def _subdistribution_lines(parsed: SurvivalResult) -> list[str]:
         "",
         f"The ratios above are cause-specific: they describe the rate of the event among "
         f"people who have not yet had anything. These are Fine and Gray's, over "
-        f"{fitted.events} events of interest and {fitted.competing} competing ones, and they "
+        f"{many(fitted.events, 'event')} of interest and {fitted.competing} competing "
+        f"{agree(fitted.competing, 'one', 'ones')}, and they "
         "describe the chance of the event happening at all, which is what the cumulative "
         "incidence draws. A covariate can raise one and lower the other, and that is not a "
         "contradiction: the second question includes being taken by something else first."
@@ -1543,7 +1621,9 @@ def _feature_lines(parsed: SurvivalResult) -> list[str]:
     return [
         "## Features against the time to the event",
         "",
-        f"{parsed.tested_features} features were tested and {found} {passes} a false discovery "
+        f"{many(parsed.tested_features, 'feature')} "
+        f"{agree(parsed.tested_features, 'was', 'were')} tested and {found} {passes} a false "
+        "discovery "
         f"rate of 5%. The {len(parsed.features)} strongest are listed, which is those and a few "
         "past them, so that the edge of the finding is visible. The test is the score test, "
         "which is the log-rank generalised to a measurement; the hazard ratio beside it comes "
@@ -1586,8 +1666,8 @@ def _censoring_holds_still(
             for index, name in enumerate(examined.names)
             if np.isfinite(examined.statistic[index])
         ],
-        global_statistic=float(examined.global_statistic),
-        global_p_value=float(examined.global_p_value),
+        global_statistic=examined.global_statistic,
+        global_p_value=examined.global_p_value,
         degrees=examined.degrees,
     )
 

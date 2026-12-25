@@ -9,6 +9,7 @@ from nexus.engines.base import EngineInputs
 from nexus.engines.literature.analysis import (
     STOP_WORDS,
     coauthor_groups,
+    coauthorships,
     duplicate_groups,
     median_year,
     shares,
@@ -264,6 +265,11 @@ def test_a_group_too_large_to_be_one_team_is_flagged(tmp_path: Path) -> None:
     )
     parsed = LiteratureResult.model_validate(result.result.model_dump())
     assert any("probably several teams" in warning for warning in parsed.warnings)
+    # Every record here is a copy of one record, so every pair shares its authors: a complete
+    # graph, not a chain. The warning gives both numbers rather than assuming which it is.
+    assert any("4950 of its 4950 record pairs" in warning for warning in parsed.warnings)
+    (group,) = parsed.coauthor_groups
+    assert (group.record_pairs, group.record_pairs_sharing_authors) == (4950, 4950)
 
 
 def test_the_planted_change_in_terms_is_found(tmp_path: Path) -> None:
@@ -509,3 +515,22 @@ def test_a_small_corpus_does_not_call_most_of_its_terms_rising(tmp_path: Path) -
 def test_a_term_that_really_does_rise_is_still_reported(tmp_path: Path) -> None:
     for seed in range(3):
         assert "transformer" in _rising_in(tmp_path, 120, seed, 0.8)
+
+
+def test_a_chain_of_teams_says_how_few_of_its_pairs_share_authors() -> None:
+    # Each record shares two authors with the next and none with the one after, so single linkage
+    # joins all six. Measured on a 40-record corpus drawing five authors each from a pool of
+    # sixty: one group of 30 to 35 records with 37 to 44 of its 435 to 595 pairs sharing authors.
+    records = [
+        record(
+            f"r{index}",
+            2020,
+            f"Paper {index}",
+            authors=(f"Author {index}A", f"Author {index}B", f"Author {index + 1}A",
+                     f"Author {index + 1}B"),
+        )
+        for index in range(6)
+    ]  # fmt: skip
+    (group,) = coauthorships(records, 2)
+    assert len(group.members) == 6
+    assert (group.pairs, group.pairs_linked) == (15, 5)

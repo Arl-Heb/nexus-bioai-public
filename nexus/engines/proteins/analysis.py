@@ -11,7 +11,7 @@ from Bio.SeqUtils.ProtParam import ProteinAnalysis
 from numpy.typing import NDArray
 
 from nexus.datasets.sequences import ProteinSequence
-from nexus.engines.clustering import single_linkage
+from nexus.engines.clustering import pairs_within, single_linkage
 from nexus.engines.proteins.schemas import ProteinConfig, SequenceDescriptors, SimilarityHit
 
 # Karlin-Altschul parameters that BLAST uses for BLOSUM62 with gap costs 11 and 1.
@@ -128,12 +128,33 @@ def find_similar(sequences: Sequence[ProteinSequence], max_e_value: float) -> li
     return compare_all(sequences, max_e_value)[0]
 
 
+def _links(hit: SimilarityHit, config: ProteinConfig) -> bool:
+    return (
+        hit.identity >= config.cluster_identity
+        and min(hit.coverage_a, hit.coverage_b) >= config.cluster_coverage
+    )
+
+
 def cluster(hits: Sequence[SimilarityHit], config: ProteinConfig) -> list[list[str]]:
     """Single linkage. Singletons are left out."""
-    close = [
-        (hit.sequence_a, hit.sequence_b)
-        for hit in hits
-        if hit.identity >= config.cluster_identity
-        and min(hit.coverage_a, hit.coverage_b) >= config.cluster_coverage
-    ]
+    close = [(hit.sequence_a, hit.sequence_b) for hit in hits if _links(hit, config)]
     return [group for group in single_linkage(close) if len(group) > 1]
+
+
+def how_linked(
+    group: Sequence[str], hits: Sequence[SimilarityHit], config: ProteinConfig
+) -> tuple[int, int, float]:
+    """Of a group's pairs: how many met the linking rule, how many have no significant match at
+    all, and the weakest identity among them.
+
+    Single linkage only needs a path, so a group can hold two sequences whose own comparison was
+    never significant; those count as zero identity.
+    """
+    identities = {tuple(sorted((hit.sequence_a, hit.sequence_b))): hit.identity for hit in hits}
+    linked = {
+        tuple(sorted((hit.sequence_a, hit.sequence_b))) for hit in hits if _links(hit, config)
+    }
+    pairs = pairs_within(group)
+    met = sum(pair in linked for pair in pairs)
+    missing = sum(pair not in identities for pair in pairs)
+    return met, missing, min((identities.get(pair, 0.0) for pair in pairs), default=0.0)

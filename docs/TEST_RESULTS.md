@@ -875,10 +875,12 @@ Eight combinations (each estimator, fingerprints alone, descriptors alone, both,
 classification) over six cohorts whose activity was permuted. Mean r² ran from −0.634 to −0.173 and
 the classification AUROC from 0.398 to 0.495, all of which is what a dead target should give. Two
 combinations were refused rather than run, both correctly: ten folds needs ten distinct scaffolds
-and this set has five, and `minimum_pairs` has a floor below what I passed.
+and this set has five, and `minimum_pairs` has a floor the sweep went under.
 
 **Four of the eight reported a finding in one cohort of the six, and it was the same cohort every
 time** — the permutation at seed 0, where the model scored −0.006 against a featureless −0.024.
+
+**Read with decision 278 (2026-12-25).** The compound seed moved the simulated activity and nothing else until that day, so the cohorts above are one set of molecules with the target permuted a different way each time, not six or twelve chemistries. For a sweep against a dead target the permutation is what the null rests on, so the figures stand; what they do not show is how the engine behaves on other chemistry. Re-running both on genuinely different cohorts is in NEXT_STEPS.
 That led to decision 236.
 
 The flag's own calibration, measured separately on sixteen further cohorts at two, three and five
@@ -971,7 +973,7 @@ as it stood.
 **2026-12-25, substitution consistency.** 840 substitutions over 12 cohorts with the activity
 shuffled across compounds: 62 called consistent (7%), 51 with every pair moving one way, 18
 called consistent while holding a pair against the mean, 7 agreeing in direction without being
-called. 945 unit and integration tests and 34 activity tests pass; the new test of the two
+called. (Same caveat as above: twelve shuffles of one chemistry.) 945 unit and integration tests and 34 activity tests pass; the new test of the two
 questions fails on the engine as it stood.
 
 **2026-12-25, after the boolean descriptions.** 946 unit and integration tests in 69 s and 613
@@ -1014,3 +1016,395 @@ Six series of twenty compounds, `cliff_above=0.5`: 203 cliffs found and 25 repor
 substitutions summarised and 25 reported. At `cliff_above=0.2`, 436 cliffs. The report now names
 the first number in both paragraphs, which is what
 `test_a_capped_list_says_how_long_it_really_was` pins.
+
+### Thinning a long survival curve (2026-12-25)
+
+900 subjects, 609 changes kept as 400: worst gap against the estimate 0.0032, median 0.0000. 2,000
+subjects, 1,361 changes kept as 400: worst gap 0.0038, median 0.0007. Measured as what a step-after
+line draws at every time the estimate really changes. curves.csv holds 609 and 1,361 rows
+respectively, which is what `test_a_curve_with_more_changes_than_a_result_holds_is_thinned_not_cut`
+pins.
+
+### Which images the reported objects come from (2026-12-25)
+
+30 images of 120 objects, 640 pixels square: 3,707 objects segmented. Keeping the first 2,000
+covered 16 of the 30 images. Thinning evenly keeps 1,854 and covers all 30, 50 to 76 objects each,
+which is what `test_the_objects_a_result_carries_come_from_every_image` pins.
+
+### The outlier flag against cohorts with nothing odd (2026-12-25)
+
+12 cohorts of 500 features at each size, no informative features. Samples flagged: 0 of 240 at 20
+samples a cohort, 0 of 720 at 60, 3 of 2,400 at 200. One sample shifted by 0.5 log2 units is
+flagged in 10 of 12 cohorts, by 1.0 in 12 of 12, by 2.0 in 12 of 12.
+
+### Every figure of every stored run, after the day's changes (2026-12-25)
+
+396 succeeded runs in the development database, 1,330 figures: all drawn, none failing, and none
+compiling with a Vega warning or anything on stderr. Run after the survival and imaging subtitle
+changes of decisions 264 and 265.
+
+### The similarity E-value against sequences with no shared ancestry (2026-12-25)
+
+60 sequences a cohort, drawn from real amino-acid composition, every pair compared (1,770 pairs).
+Hits at E <= 0.001 / 0.1 / 1 / 10, mean over cohorts: 200 residues, 10 cohorts — 0.0, 0.0, 0.4,
+5.3; 100 residues, 6 cohorts — 0.2 and 2.8 at the last two; 400 residues, 6 cohorts — 0.2 and 5.2.
+
+### What holds a sequence cluster together (2026-12-25)
+
+Ladders of six sequences of 220 residues, each 42% mutated from the one before, default thresholds
+(30% identity, 70% coverage), `max_e_value=10`. Four seeds, every one: **one cluster of all six, 9
+of 15 pairs meeting the linking rule**, weakest identity in the group 0.26, 0.00, 0.18, 0.27 — so at
+one seed two members of the same cluster had no significant match between them.
+
+Control, generated families (6 families of 4, three cohorts): every cluster 6 of 6 pairs linked, 0
+unmatched, no warning.
+
+### The whole suite after the day's work (2026-12-25)
+
+`uv run pytest`: 1,577 passed in 1,097 s. `bandit -r nexus apps`: no issues of any severity, 7
+skipped by an explicit `# nosec`.
+
+### What holds a fold cluster together (2026-12-25)
+
+Five planted families of three chains, four segments each, paired by shape, default thresholds.
+Clusters of more than one chain, with the share of their own pairs called the same fold: seed 0 —
+**15 chains, 49 of 105**; seed 1 — 6 chains 15 of 15, and three families of 3 all 3 of 3; seed 2 — 9
+chains 25 of 36 and 6 chains 11 of 15; seed 3 — 9 chains 34 of 36, and two families of 3 all 3 of 3.
+
+Control: `test_the_engine_recovers_the_known_folds` (3 families of 3, paired by sequence) has every
+cluster at all of its pairs, and no warning.
+
+### What holds a co-authorship group together (2026-12-25)
+
+40 records, five authors each drawn from a pool of sixty, exact names,
+`minimum_shared_authors=2`. Largest group and the share of its record pairs that share authors
+themselves: seed 0 — 30 records, 41 of 435; seed 1 — 34 records, 44 of 561; seed 2 — 35 records, 37
+of 595. Smaller groups in the same corpora are tight (2 of 3, 1 of 1).
+
+Hand-built chain of six records, each sharing two authors with the next: one group, 5 of 15 pairs.
+Control, a hundred copies of one record: one group, 4,950 of 4,950 pairs.
+
+### Whole suite after the cluster work (2026-12-25)
+
+`uv run pytest`: 1,581 passed in 1,020 s, with ruff, ruff format, mypy (237 files, strict) and
+bandit clean beforehand.
+
+### The smallest cohort the biomarker engine accepts (2026-12-25)
+
+Eight subjects, ten features, two folds: six training and two held-out samples. Held-out accuracy,
+precision, recall, specificity, F1 and AUROC all 1.000 on those two samples, with the AUROC's
+interval already refused and warned about; cross-validation AUROC 0.500 with an SD of 0.707.
+Permutation importance 0.000 with spread 0.000 for all ten features, now reported as not measurable.
+
+### Whole suite after the smallest-input pass (2026-12-25)
+
+`uv run pytest`: 1,582 passed in 1,038 s, ruff, ruff format, mypy (238 files, strict) clean
+beforehand.
+
+### Unrelated folds, built to one plan and to their own (2026-12-25)
+
+Four families of two members, residues paired by shape, six seeds a row, 168 pairs compared.
+Unrelated pairs reported / median TM / at or above 0.5, then the same for planted families:
+
+- 4 elements, one plan: 102 / 0.496 / 47. Own plan: 28 / 0.333 / 4. Families 24/24 both ways.
+- 7 elements, one plan: 100 / 0.412 / 27. Own plan: 25 / 0.215 / 0. Families 24/24 both ways.
+- 10 elements, one plan: 132 / 0.403 / 14. Own plan: 48 / 0.238 / 0. Families 24/24 both ways.
+
+Median same-fold score rises with the varied plans (0.905 to 0.938, 0.955 to 0.964, 0.969 to 0.973),
+so the discrimination is not bought with recall.
+
+### Every accepted structure threshold combination against unrelated folds (2026-12-25)
+
+The sweep decision 257 could not run, now that `vary_shapes` gives a usable null. Five cohorts of four
+unrelated folds (seven elements, `displacement=0.3`), 54 combinations of pairing, `min_tm_score`
+(0.4, 0.5, 0.6), `max_rmsd` (3, 4, 6) and `min_coverage` (0.3, 0.5, 0.7).
+
+**45 of the 54 combinations call nothing.** The nine that do are every combination with
+`min_tm_score=0.4` and structure pairing, each calling the same 2 pairs; `max_rmsd` and
+`min_coverage` move only how many pairs are reported at all (17, 9 or 5), never the verdict. At the
+default 0.5 and at 0.6, nothing is called at any coverage, RMSD or pairing.
+
+So the engine's own defaults are clean on this null, and 0.4 is the setting to leave alone: it is
+below the published convention and it is the only one that calls anything here.
+
+### Compound series, and what the seed was doing (2026-12-25)
+
+Six series of six, Morgan fingerprints: within-series median Tanimoto 0.514 (lowest 0.184),
+between-series median 0.109 (highest 0.379), and 0 of 540 cross-series pairs at or above the
+within-series median. Identical on seeds 0, 1 and 2 — which is how the seed fault was found.
+
+With the seed moving the substituent walk, over eight cohorts of 6 series:
+
+- 36 compounds: beats the featureless model on 6, margins +0.330, -0.014, -0.133, +0.503, +0.502,
+  +0.586, +0.566, +0.622.
+- 72 compounds: beats it on all 8, margins +0.538 to +0.788. `log_p` top feature 16 of 16.
+- Permuted activity, 60 compounds: margins +0.006, -0.556, -0.253, -0.385, -0.382, -0.454, -0.048,
+  +0.017. `found_signal` False on all eight.
+- Trained on one chemistry, scored on another, six pairs: external below internal on five; Pearson
+  +0.552, +0.538, +0.379, +0.666, +0.461, +0.765; one shared scaffold and most compounds outside
+  the domain every time.
+
+### Whole suite over the generator work (2026-12-25)
+
+1,592 passed in 20m11s, after decisions 277 to 279: the fold generator's own-plan families, the
+compound seed moving the substituent walk, the four activity tests re-measured across cohorts, and
+the new nine-row generator seed test. Ruff, `ruff format --check`, and mypy strict over
+`nexus apps tests` clean.
+
+### What "mean over spread" is worth (2026-12-25)
+
+Activity shuffled across compounds, so no substitution does anything. Six series, eight seeds at
+each of three sizes, 24 chemistries in all, counted by the pairs behind each substitution:
+
+| Pairs | Called consistent |
+| --- | --- |
+| 3 | 60 of 196 (31%) |
+| 4 | 39 of 137 (28%) |
+| 5 | 15 of 106 (14%) |
+| 6 | 2 of 28 (7%) |
+| 7 | 2 of 28 (7%) |
+| 8 | 5 of 23 (22%) |
+| 9 | 1 of 11 (9%) |
+| 10 or more | 0 of 25 (0%) |
+
+For comparison, 200,000 draws of independent noise pass `abs(mean) > sd` 22.5% of the time at
+n=3, 13.9% at 4, 5.8% at 6, 1.1% at 10 and 0.0% at 20.
+
+By cohort size, twelve chemistries each: 17% called at 48 compounds a series, 21% at 120, 33% at
+180 — more substitutions sitting at the three-pair floor, not better evidence.
+
+### The shuffled-target sweep on real chemistry (2026-12-25)
+
+Six cohorts of 48 compounds, each a different chemistry (decision 278), activity permuted so
+nothing can be learnt. Six combinations: random forest and linear, each on fingerprints alone,
+descriptors alone and both.
+
+- **Regression: 0 of 36 runs called a finding.** Mean scores -0.562 to -0.220 (forest, both),
+  -0.509 to -0.118 (forest, fingerprints), -0.794 to -0.193 (forest, descriptors), -0.616 to
+  -0.259, -0.535 to -0.268 and -2.270 to -0.238 for the linear ones. Nothing refused.
+- **Classification: 1 or 2 of 6 cohorts called a finding in every combination**, AUROC up to 0.753.
+  At the engine's own settings rather than the cheap test ones, 2 of 8 cohorts were called, and two
+  more produced no score at all (see decision 281). The shuffled control is three repeats, and a
+  single repeat of an AUROC over five scaffold folds is itself variable enough to be beaten by
+  chance; whether three is enough is the open question.
+
+The 2026-12-24 run of this sweep reported one finding in one cohort of six, which is the same order
+of magnitude. What changed is that the cohorts are now six chemistries rather than six shuffles of
+one.
+
+### How thin the shuffled control is (2026-12-25)
+
+Eight dead cohorts, 48 compounds each, classification at 5.8, five scaffold folds, twenty
+shuffled-label repeats apiece:
+
+| Cohort | Model | Shuffled repeats, lowest to highest | Median |
+| --- | --- | --- | --- |
+| 0 | 0.704 | 0.263 to 0.788 | 0.484 |
+| 1 | 0.409 | 0.200 to 0.635 | 0.448 |
+| 2 | 0.624 | 0.285 to 0.726 | 0.544 |
+| 3 | 0.603 | 0.248 to 0.777 | 0.494 |
+| 4 | 0.510 | 0.253 to 0.685 | 0.482 |
+| 5 | 0.369 | 0.214 to 0.747 | 0.534 |
+| 6 | 0.614 | 0.216 to 0.772 | 0.573 |
+| 7 | 0.440 | 0.327 to 0.676 | 0.473 |
+
+Resampling each cohort's repeats 400 times, how many of the eight are called a finding:
+**1.60 at three repeats, 1.05 at five, 0.59 at ten, 0.36 at twenty.**
+
+### Whole suite over the activity work (2026-12-25)
+
+1,595 passed in 17m38s, after decisions 280 to 282. Ruff, `ruff format --check` and mypy strict over
+`nexus apps tests` clean.
+
+### What a nan actually did to a stored result (2026-12-25)
+
+Checked rather than assumed. Pydantic writes a nan as `null`
+(`M(x=float("nan")).model_dump_json()` gives `{"x":null}`), so nothing invalid reached PostgreSQL,
+which is what the worker's comment says. The damage was downstream: `Performance` with a nan mean
+stores as `{"mean": null, "lowest": null, "highest": null}` against fields typed `float`, and
+`Performance.model_validate` on that raises **three validation errors**, so the run cannot be read
+back at all. `json.dumps(result.model_dump(mode="json"), allow_nan=False)` raises on the same
+result, which is the check the unscorable-fold test now carries.
+
+### Whole suite over the result-integrity work (2026-12-25)
+
+1,599 passed in 15m26s, after decisions 283 and 284. Ruff, `ruff format --check` and mypy strict
+over `nexus apps tests` clean.
+
+### The signal-to-noise floor (2026-12-25)
+
+On a 32x32 plane with an exactly even background of 0.3 and a foreground of 0.9, the background's
+standard deviation is about 5.5e-17 rather than 0, so the old `spread == 0.0` guard passed the
+plane through and the ratio came out as **1.08e16**. With the epsilon floor it is reported as
+missing. An ordinary noisy plane is unaffected: the same geometry with read noise gives 48.6.
+
+Through a registered dataset the missing cases are unreachable — the loader refuses an image whose
+pixels are all one value, and segmentation on any other image leaves some foreground and some
+background — but `measure-large-image` reads a file straight off disk, and hand-built galleries in
+the tests reach them, which is how the comparison faults came to light.
+
+### Survival and integration over the nan sweep (2026-12-25)
+
+299 tests in 12m27s, 782 unit tests in 8.6s, 1,092 over the imaging, unit and integration suites.
+Ruff, format and mypy strict clean across `nexus apps tests`.
+
+### Whole suite over the nan work (2026-12-25)
+
+1,606 passed in 17m01s, after decisions 285 and 286.
+
+### Reading the reports again (2026-12-25, decision 287)
+
+All ten demo reports rebuilt and read. Clean apart from the eigenvalue sentence in the protein
+sequence and structure comparison maps. 94 ordination and figure tests pass, including the two new
+ones; the old expression returns `-0.0` on the simplex and `1.125e-16` on a ring of four, which is
+why the test is pinned to the simplex.
+
+### Every figure of every stored run redrawn (2026-12-25)
+
+1,452 figures over 426 succeeded runs across ten kinds. None failed to compile, none produced a
+Vega-Lite warning, and every spec passes `json.dumps(..., allow_nan=False)`.
+
+### Every engine run twice (2026-12-25, decision 288)
+
+Two fresh runs of each kind on the same dataset version and configuration, results compared field by
+field: all ten identical. Before the fix, `compound_activity` differed in 39 fields, all at the
+15th digit; with the fix's one line disabled the same 39 come back. The activity, unit and
+integration suites pass: 1,018 tests in 2m49s, including the two new estimator tests.
+
+### Whole suite over the repeatability work (2026-12-25)
+
+1,610 passed in 15m37s, after decisions 287 and 288.
+
+### Does the machine change the answer? (2026-12-25)
+
+The same question as decision 288, asked of the core count rather than of a repeat: each kind run
+twice on the same input, once with the worker on every core and once on one. **Every result is
+identical** apart from `protein_database_search`, where the two differ only in the recorded BLAST
+argument, `-num_threads 4` against `-num_threads 1`, and in the methods line that quotes it. That
+is the provenance doing its job: the command actually run is written down, and the hits it found are
+the same either way. So a result from the test machine and a result from a workstation with more cores
+are the same numbers.
+
+### Every endpoint for every run (2026-12-25, decision 289)
+
+516 succeeded runs x the six per-run endpoints, plus all 1,812 figures in vl.json, csv and svg:
+6,732 answers, 6,722 of them 200. The ten were `/report` and `/export` on five runs from
+2026-12-22 whose stored report is missing. `nexus check-storage` then found 18 missing objects in
+all: 5 reports, 4 dataset files and 9 trained models. 983 unit and integration tests pass,
+including four new ones for the audit.
+
+Traps for repeating the walk: the client needs `Host: localhost` or TrustedHostMiddleware answers
+400 to everything, an admin key or every project answers 403, and `RATE_LIMIT_PER_MINUTE=0` or the
+sweep rate-limits itself after about 60 requests.
+
+### Whole suite over the storage check (2026-12-25)
+
+1,614 passed in 18m02s, after decision 289.
+
+### Every export bundle opened (2026-12-25)
+
+511 of the 516 succeeded runs packed into an export bundle and opened: `results.json` holds the
+stored result exactly and its provenance, `report.md` is there when and only when a report is
+stored, every figure has its `.vl.json` and `.csv`, every named table is packed, no entry is empty,
+and the README's claims about figures, tables, the report and the drawn pictures match what is
+inside. Ten of them, one per kind, were packed with the SVG and PNG drawn as well. The five that
+could not be packed are the runs of decision 289 whose stored report is gone.
+
+### Every stored result re-reported (2026-12-25)
+
+Each of the 516 stored results handed back to its engine's `render_report` with today's code.
+**515 still render.** The exception is one `compound_activity` run from 2026-12-22, stored before
+the applicability-domain fields existed, so `ActivityResult` now refuses it for a missing `domain`.
+That is schema evolution rather than a fault: the report it rendered at the time is still stored
+beside it, and its provenance records the code version that wrote it. Nothing else in 516 runs over
+four days of schema changes lost the ability to be re-read.
+
+### Every parameterised route asked for something that is not there (2026-12-25)
+
+All 21 routes carrying a path parameter, probed twice: once with an id that does not exist and once
+with an id that is not a UUID at all. **Every one answers 404 for the first and 422 for the second**,
+with no 500 anywhere, including the figure and table routes whose names are free text. That is the
+contract the error schema promises, now checked in one place rather than per route.
+
+Now a pair of tests beside the no-key sweep in `tests/integration/test_api_access.py`, walking the
+same route table, so a route added later is covered without anyone remembering. A method that
+carries a body is left out of both: it validates the body before it looks anything up, which is its
+own answer rather than a missing one.
+
+### The storage check's own coverage (2026-12-25)
+
+`nexus/core/integrity.py` at **100% of its lines and branches**, including the command handler's
+clean and failing paths and a run with no report at all. 988 unit and integration tests pass in
+2m21s.
+
+### Reading the refusals (2026-12-25, decision 290)
+
+161 refusals walked out of the syntax tree and read. Six tests for the new message and one that
+runs the survival engine with a misspelled covariate and reads what comes back. 1,245 unit,
+integration, microbiome and imaging tests pass in 2m28s.
+
+### Whole suite over the refusal work (2026-12-25)
+
+1,626 passed in 16m39s, after decision 290.
+
+### Declared result schemas (2026-12-25, decision 291)
+
+1,001 unit and integration tests pass in 1m28s, including three on the declarations themselves,
+four on the results audit and one on a result of the wrong schema for its kind. Run over the stored
+runs, `nexus check-storage` reads 516 results back and names the single one that no longer fits.
+
+### Whole suite over the declared schemas (2026-12-25)
+
+1,633 passed in 16m44s, after decision 291.
+
+### Every setting run twice (2026-12-25, decisions 292 to 294)
+
+All 158 configuration fields of the twelve engines, each run at its default and at a value the
+validator accepts, on a cohort built to let it matter, with the two results diffed field by field.
+Every field that a cohort can exercise moves the result. Counts below are fields of the result that
+differ, out of the result's own size.
+
+| Engine | Fields swept | Moved nothing at the first value, and why |
+| --- | --- | --- |
+| microbiome_profile | 24 | `equal_depth=False` (groups already read alike), `minimum_depth=1` (no sample near the floor), `separation_pairing` and `monte_carlo_draws` (the drawn test was not asked for), `test_interactions` (a continuous column has no levels to cross), `blank_prevalence_score` (the share arm had caught every planted contaminant) |
+| compound_profile | 7 | `report_neighbours` (fewer pairs reached the default similarity than the new cap) |
+| compound_activity | 13 | none |
+| compound_activity_validation | 1 | none |
+| biomarker_discovery | 19 | `bootstrap_samples` and `permutation_repeats` on a cohort separated perfectly: the interval is `None` by design and every permutation importance is exactly zero |
+| biomarker_external_validation | 8 | `label_column`, `allow_missing_features`, `allow_shared_subjects`: each names or permits what was already so |
+| protein_sequence_analysis | 5 | `max_e_value=1e-20` where the worst hit is 1e-43 |
+| protein_database_search | 3 | `max_e_value=1e-40`, same reason: at 1e-200 all 80 hits go |
+| protein_structure_comparison | 7 | `find_circular_permutations` (no permuted member in the cohort), **`max_rmsd`** |
+| image_morphometry | 17 | `use_flat_field` (no flat field registered), `exclude_border_objects` (the generator draws nothing on the border) |
+| literature_profile | 8 | none |
+| survival_analysis | 22 | `groups` (naming the two the engine had already found), `break_simulations` and `break_search_seed` under the approximate search, `censoring_model` on a cohort where nobody is censored |
+
+Each of those was re-run in the direction that fires and then moved the result. `max_rmsd` is the
+exception: under the default pairing nothing can make it matter, which is decision 294. Rechecked
+afterwards: `equal_depth=True` 1,157 fields, `minimum_depth=5000` 2,464, `blank_prevalence_score`
+0.0001 against 0.95 with the share arm raised out of the way gives 3 suspects against 4,
+`report_neighbours=3` at similarity 0.3 caps the list, `max_e_value=1e-200` leaves no hit,
+`separation_pairing="exhaustive"` under the drawn test 1,497 fields, `break_simulations=99` under the
+whole-cohort search 3, `censoring_model="cox"` on a cohort censored by age 20, and the two biomarker
+settings 2 and 189 on a cohort the model cannot separate.
+
+Found on the way: external validation died with a bare `ZeroDivisionError` when one class was named
+and the other taken from the model under the same name (decision 293), and `max_rmsd` decides nothing
+unless residues are paired by sequence (decision 294). The sweep scripts are not
+committed, because the value chosen for each field is the thinking and a stored list of them would
+go stale the moment a validator moves.
+
+### Whole suite over the settings sweep (2026-12-25)
+
+1,637 passed in 15m05s, after decisions 292 to 294.
+
+### The independent-set validation path (2026-12-25, decision 295)
+
+1,042 unit, integration and activity tests pass in 3m59s, including two new ones: an independent-set
+run keeps a prediction per compound and draws `activity_fit`, and a model carrying no training
+structures leaves every distance unknown, survives the storage round trip, and says so in the figure
+and the report.
+
+### Whole suite over the validation path (2026-12-25)
+
+1,639 passed in 18m37s, after decision 295.

@@ -351,6 +351,26 @@ def profile(tmp_path: Path, data: SyntheticCompounds, **changes: object) -> Comp
     return CompoundResult.model_validate(result.model_dump())
 
 
+def test_the_closest_pairs_say_how_many_pairs_there_were(tmp_path: Path) -> None:
+    """`report_neighbours` caps the list in the result, and nothing used to say it had."""
+    data = generate_compounds(SyntheticCompoundConfig(series=4, members=8))
+    result = profile(tmp_path, data, similarity_threshold=0.3, report_neighbours=5)
+    assert len(result.neighbours) == 5 < result.neighbour_count
+    report = CompoundEngine().render_report(
+        result.model_dump(),
+        EngineInputs(manifest=data.manifest, files=written(tmp_path, data)).manifest,
+        {
+            "run_id": "11111111-1111-4111-8111-111111111111",
+            "dataset": {"version": 1, "files": [{"name": TABLE_NAME, "sha256": "a" * 64}]},
+            "code": {"version": "0.1.0", "git_commit": None, "uncommitted_changes": False},
+            "environment": {"python": "3.12.3", "platform": "linux", "packages": {}},
+            "config": {},
+        },
+    )
+    assert f"{result.neighbour_count} pairs of compounds are at or above" in report
+    assert "5 closest of them in the run's results" in report
+
+
 def test_every_butina_cluster_member_is_a_neighbour_of_its_centre(tmp_path: Path) -> None:
     """Butina's promise: a cluster is a centre and its own neighbours, not a chain."""
     data = generate_compounds(SyntheticCompoundConfig(series=4, members=8))

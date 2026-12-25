@@ -41,7 +41,15 @@ class SyntheticCompoundConfig(BaseModel):
     dataset_id: str = Field(
         default="synthetic-compounds", description="Name the dataset is written under"
     )
-    seed: int = Field(default=1, ge=0, description="Seed for the series; same seed, same compounds")
+    seed: int = Field(
+        default=1,
+        ge=0,
+        description=(
+            "Seed for the series; same seed, same compounds. It moves the walk through the "
+            "substituent pairs as well as the simulated activity, so two seeds are two sets of "
+            "structures and not the same molecules with different numbers beside them"
+        ),
+    )
     series: int = Field(default=4, ge=1, le=len(CORES), description="Scaffolds to build around")
     first_series: int = Field(
         default=0,
@@ -91,11 +99,13 @@ def generate_compounds(config: SyntheticCompoundConfig) -> SyntheticCompounds:
     # Unordered pairs, so that two substituents swapped on a symmetric core cannot appear
     # twice as the same molecule.
     pairs = list(combinations(range(len(SUBSTITUENTS)), 2))
+    # Where the walk starts. Seed 0 starts at the beginning, so it is the generator as it was.
+    start = config.seed % len(pairs)
     rows, truth = [], {}
     for series in range(config.first_series, config.first_series + config.series):
         core = CORES[series]
         for member in range(config.members):
-            left, right = pairs[(series * config.members + member) % len(pairs)]
+            left, right = pairs[(start + series * config.members + member) % len(pairs)]
             first, second = SUBSTITUENTS[left], SUBSTITUENTS[right]
             smiles = core.format(first, second)
             molecule = parse(smiles)

@@ -5,7 +5,7 @@ stale.
 from collections.abc import Mapping
 from typing import Any
 
-from nexus.engines.reporting import escape
+from nexus.engines.reporting import agree, escape, many
 from nexus.figures.export import FORMATS
 from nexus.figures.specs import figures_for
 
@@ -19,7 +19,8 @@ def figures_section(kind: str, result: Mapping[str, Any], run_id: object) -> lis
     lines = [
         "## Figures",
         "",
-        f"{len(figures)} figures are built from this result. Each one is served as a Vega-Lite "
+        f"{many(len(figures), 'figure')} {agree(len(figures), 'is', 'are')} built from this "
+        "result. Each one is served as a Vega-Lite "
         f"specification with its data inside it (`vl.json`), as the rows it draws (`csv`), and "
         f"as a picture (`svg`, `png`):",
         "",

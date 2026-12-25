@@ -149,7 +149,16 @@ class CompoundResult(BaseModel):
     alerted_compounds: int
     alerts_by_catalogue: list[CatalogueCount] = Field(default_factory=list)
     scaffolds: list[ScaffoldGroup]
-    neighbours: list[SimilarPair]
+    neighbours: list[SimilarPair] = Field(
+        default_factory=list,
+        description=(
+            "The closest pairs above the threshold, most similar first, up to the run's "
+            "report_neighbours. `neighbour_count` says how many pairs passed the threshold."
+        ),
+    )
+    neighbour_count: int = Field(
+        default=0, description="Pairs above the similarity threshold, before the reporting cap"
+    )
     clusters: list[str]
     clustering: str = Field(default="butina", description="How the clusters were formed")
     cluster_heights: list[float] = Field(

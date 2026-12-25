@@ -4,7 +4,20 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
+from nexus.core.text import agree, many
 from nexus.datasets.manifest import DatasetManifest
+
+__all__ = [
+    "BANNER",
+    "agree",
+    "bullets",
+    "dataset_section",
+    "escape",
+    "many",
+    "number",
+    "reproducibility_section",
+    "table",
+]
 
 _MARKDOWN_SPECIAL = re.compile(r"([\\`*_\[\]|<>&~])")
 BANNER = (
@@ -18,11 +31,6 @@ def escape(value: object) -> str:
     if isinstance(value, list):
         value = ", ".join(map(str, value))
     return _MARKDOWN_SPECIAL.sub(r"\\\1", " ".join(str(value).split()))
-
-
-def many(count: int, thing: str, plural: str = "") -> str:
-    """So a report does not say "1 terms"."""
-    return f"{count} {thing if count == 1 else (plural or thing + 's')}"
 
 
 def number(value: float | None, digits: int = 3) -> str:

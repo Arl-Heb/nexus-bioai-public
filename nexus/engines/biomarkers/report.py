@@ -11,9 +11,11 @@ from nexus.engines.biomarkers.schemas import (
 )
 from nexus.engines.reporting import (
     BANNER,
+    agree,
     bullets,
     dataset_section,
     escape,
+    many,
     number,
     reproducibility_section,
     table,
@@ -253,7 +255,8 @@ def render_training_report(
         *(
             [
                 f"The result carries the {len(differential.features)} most significant features; "
-                f"the other {differential.features_in_table_only} tested features are in the "
+                f"the other {many(differential.features_in_table_only, 'tested feature')} "
+                f"{agree(differential.features_in_table_only, 'is', 'are')} in the "
                 "run's `differential` table, served as CSV at "
                 "`/api/v1/runs/{run_id}/tables/differential.csv`.",
                 "",
@@ -281,6 +284,15 @@ def render_training_report(
                 ]
                 for candidate in result.candidates[:_REPORTED_FEATURES]
             ],
+        ),
+        *(
+            [
+                "Permutation importance is not given: it is an AUROC lost, and a held-out class "
+                "here holds fewer than five samples, which is too few for an AUROC either way.",
+                "",
+            ]
+            if any(candidate.permutation_importance is None for candidate in result.candidates)
+            else []
         ),
         "## Warnings",
         "",

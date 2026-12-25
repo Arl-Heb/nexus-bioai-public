@@ -2,6 +2,7 @@
 
 import gc
 import tracemalloc
+from collections import Counter
 from dataclasses import replace
 from datetime import date
 from itertools import pairwise
@@ -165,6 +166,7 @@ def test_the_planted_group_difference_is_found(tmp_path: Path) -> None:
     )
     parsed = ImagingResult.model_validate(result.result.model_dump())
     counts = next(item for item in parsed.comparisons if item.measure == "object_count")
+    assert counts.q_value is not None
     assert counts.q_value < 0.05
     assert counts.difference > 0
     # Shape measures were not changed, so they must not come out significant.
@@ -173,7 +175,7 @@ def test_the_planted_group_difference_is_found(tmp_path: Path) -> None:
         for item in parsed.comparisons
         if item.measure in ("mean_eccentricity", "mean_solidity")
     ]
-    assert all(item.q_value > 0.05 for item in shapes)
+    assert all(item.q_value is not None and item.q_value > 0.05 for item in shapes)
 
 
 def test_the_comparison_is_calibrated_when_nothing_was_planted(tmp_path: Path) -> None:
@@ -187,10 +189,12 @@ def test_the_comparison_is_calibrated_when_nothing_was_planted(tmp_path: Path) -
             EngineInputs(manifest=data.manifest, files=written(tmp_path / str(seed), data)),
         )
         parsed = ImagingResult.model_validate(result.result.model_dump())
-        with_findings += any(item.q_value < 0.05 for item in parsed.comparisons)
-        counts.append(
-            next(item for item in parsed.comparisons if item.measure == "object_count").p_value
+        with_findings += any(
+            item.q_value is not None and item.q_value < 0.05 for item in parsed.comparisons
         )
+        found = next(item for item in parsed.comparisons if item.measure == "object_count")
+        assert found.p_value is not None
+        counts.append(found.p_value)
     assert with_findings <= len(seeds) // 4
     assert min(counts) > 0.05
 
@@ -283,6 +287,23 @@ def run(tmp_path: Path, data: SyntheticImages, **changes: object) -> ImagingResu
         EngineInputs(manifest=data.manifest, files=written(tmp_path, data)),
     )
     return ImagingResult.model_validate(result.result.model_dump())
+
+
+def test_the_objects_a_result_carries_come_from_every_image(tmp_path: Path) -> None:
+    """They used to be the first 2,000, which are the first images in stream order.
+
+    In a grouped study that can be one group's images alone, and every object-level figure is
+    drawn from this list. 30 images of 120 objects give 3,707 objects; thinned evenly, all 30
+    images keep 50 to 76 places each.
+    """
+    data = generate_images(SyntheticImageConfig(images=30, objects=120, size=640, seed=4))
+    result = run(tmp_path, data)
+    assert result.object_count > 2000
+    assert result.reported_objects < result.object_count
+    seen = Counter(item.image for item in result.objects)
+    assert len(seen) == result.image_count
+    # No image is left with a token handful while another keeps hundreds.
+    assert max(seen.values()) < 3 * min(seen.values())
 
 
 def _edge_against_middle(parsed: ImagingResult, size: int) -> float:
@@ -696,14 +717,16 @@ def test_the_stain_difference_is_found_and_the_shape_channel_shows_none(tmp_path
     )
     by_measure = {item.measure: item for item in parsed.comparisons}
     stain = by_measure["mean_object_intensity_channel_1"]
+    assert stain.q_value is not None
     assert stain.q_value < 0.01
     assert stain.first_mean / stain.second_mean == pytest.approx(1.6, rel=0.15), (
         "the planted contrast, recovered through the segmentation and the measurement"
     )
     shapes = by_measure["mean_object_intensity_channel_0"]
+    assert shapes.q_value is not None
     assert shapes.q_value > 0.05, "nothing was planted in the channel that shows the shapes"
     empty = by_measure["mean_object_intensity_channel_2"]
-    assert np.isnan(empty.p_value), "an empty channel cannot be compared, and is not pretended to"
+    assert empty.p_value is None, "an empty channel cannot be compared, and is not pretended to"
 
 
 def test_a_stain_on_the_objects_does_not_change_which_objects_are_found(tmp_path: Path) -> None:

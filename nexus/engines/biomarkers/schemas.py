@@ -274,8 +274,18 @@ class CorrelatedPair(BaseModel):
 
 
 class CorrelationResult(BaseModel):
-    features_considered: int
-    strongest_pairs: list[CorrelatedPair]
+    features_considered: int = Field(
+        description=(
+            "Features the pairs were chosen among: the most variable ones, not every feature "
+            "measured"
+        )
+    )
+    strongest_pairs: list[CorrelatedPair] = Field(
+        description=(
+            "The most correlated pairs of those features. A pair elsewhere in the dataset can "
+            "be stronger; nothing here was tested against a null."
+        )
+    )
 
 
 class PcaResult(BaseModel):
@@ -440,8 +450,16 @@ class CrossValidationResult(BaseModel):
 class FeatureImportance(BaseModel):
     feature_id: str
     native_importance: float = Field(description="Coefficient, or impurity decrease for trees")
-    permutation_importance: float = Field(description="Mean drop in held-out AUROC")
-    permutation_sd: float
+    permutation_importance: float | None = Field(
+        description=(
+            "Mean drop in held-out AUROC when this feature's values are shuffled. None where a "
+            "held-out class holds fewer than five samples, which is the same floor the engine "
+            "uses for an AUROC itself"
+        )
+    )
+    permutation_sd: float | None = Field(
+        default=None, description="Spread of that drop over the repeats; None where it is"
+    )
     selection_frequency: float = Field(description="Share of CV folds that selected the feature")
 
 
@@ -475,7 +493,9 @@ class Candidate(BaseModel):
     hedges_g: float | None
     q_value: float | None
     selection_frequency: float
-    permutation_importance: float
+    permutation_importance: float | None = Field(
+        description="None where a held-out class holds fewer than five samples"
+    )
 
 
 class BiomarkerResult(BaseModel):

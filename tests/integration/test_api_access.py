@@ -94,6 +94,55 @@ def test_every_route_refuses_a_request_with_no_key(anonymous_client: TestClient)
     assert checked > 30, f"only {checked} routes were reached"
 
 
+def test_every_route_with_an_id_answers_404_for_one_that_is_not_there(
+    client: TestClient,
+) -> None:
+    """Also walks the route table. A 500 here would be the application failing, not refusing."""
+    absent = "11111111-1111-4111-8111-111111111111"
+    app = client.app
+    assert isinstance(app, FastAPI)
+    checked = 0
+    for path, methods in sorted(app.openapi()["paths"].items()):
+        if "{" not in path:
+            continue
+        asked = path
+        for part in path.split("/"):
+            if part.startswith("{") and part.endswith("}"):
+                asked = asked.replace(part, absent)
+            elif "{" in part:
+                # `/tables/{name}.csv`, where the parameter is only part of the segment.
+                asked = asked.replace(part, "absent.csv")
+        for method in sorted(methods):
+            # A method that carries a body validates the body first, which is its own answer.
+            if method.upper() in {"HEAD", "OPTIONS", "POST", "PATCH", "PUT"}:
+                continue
+            answer = client.request(method.upper(), asked)
+            assert answer.status_code == 404, f"{method.upper()} {path} gave {answer.status_code}"
+            checked += 1
+    assert checked > 12, f"only {checked} routes were reached"
+
+
+def test_an_id_that_is_not_an_id_is_refused_before_anything_is_looked_up(
+    client: TestClient,
+) -> None:
+    app = client.app
+    assert isinstance(app, FastAPI)
+    for path, methods in sorted(app.openapi()["paths"].items()):
+        if not any(part in path for part in ("{run_id}", "{project_id}", "{note_id}")):
+            continue
+        asked = path
+        for part in path.split("/"):
+            if part.startswith("{") and part.endswith("}"):
+                asked = asked.replace(part, "not-a-uuid")
+            elif "{" in part:
+                asked = asked.replace(part, "absent.csv")
+        for method in sorted(methods):
+            if method.upper() in {"HEAD", "OPTIONS", "POST", "PATCH", "PUT"}:
+                continue
+            answer = client.request(method.upper(), asked)
+            assert answer.status_code == 422, f"{method.upper()} {path} gave {answer.status_code}"
+
+
 @pytest.mark.parametrize("path", ["/api/v1/health", "/api/v1/ready"])
 def test_the_probes_stay_open(anonymous_client: TestClient, path: str) -> None:
     assert anonymous_client.get(path).status_code == 200

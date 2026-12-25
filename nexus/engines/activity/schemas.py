@@ -117,6 +117,10 @@ class ActivityValidationResult(BaseModel):
     )
     domain: "DomainSummary"
     extra_metrics: dict[str, float]
+    predictions: list["PredictionPoint"] = Field(
+        default_factory=list,
+        description="Prediction per compound of the independent set, capped at PREDICTION_ROWS",
+    )
     methods: list[str]
     warnings: list[str]
     limitations: list[str]
@@ -127,7 +131,10 @@ class FoldScore(BaseModel):
     train_compounds: int
     test_compounds: int
     test_scaffolds: int
-    score: float = Field(description="R-squared for regression, AUROC for classification")
+    score: float | None = Field(
+        description="R-squared for regression, AUROC for classification. None where the fold's "
+        "held-out compounds were all one class, which gives no AUROC"
+    )
     error: float | None = Field(
         default=None, description="Root mean squared error, regression only"
     )
@@ -135,12 +142,34 @@ class FoldScore(BaseModel):
 
 class Performance(BaseModel):
     metric: str
-    mean: float
+    mean: float = Field(
+        description="The metric averaged over the folds that could be scored, which is every fold "
+        "unless folds_unscorable says otherwise"
+    )
     lowest: float
     highest: float
+    folds_scored: int = Field(
+        default=0,
+        description="Folds the metric could be taken from; 0 in results written before "
+        "this field existed",
+    )
+    folds_unscorable: int = Field(
+        default=0,
+        description="Folds whose held-out compounds were all one class, which gives no AUROC. "
+        "Regression folds are always scorable, so this is 0 for them",
+    )
     baseline: float = Field(description="The same metric for a model with no features")
     shuffled_mean: float | None = Field(
         default=None, description="The same metric with the labels shuffled, averaged over repeats"
+    )
+    shuffled_lowest: float | None = Field(
+        default=None, description="The lowest of the shuffled-label repeats"
+    )
+    shuffled_highest: float | None = Field(
+        default=None,
+        description="The highest of the shuffled-label repeats, which is what beats_shuffled is "
+        "measured against. Where the repeats span more than the margin they are compared by, the "
+        "verdict rests on which shuffle happened to land highest",
     )
     beats_baseline: bool = Field(
         default=False, description="Scores clearly above a model that uses no features at all"
@@ -157,8 +186,10 @@ class Performance(BaseModel):
 
 class DomainSummary(BaseModel):
     threshold: float
-    median_similarity: float
-    lowest_similarity: float
+    median_similarity: float | None = Field(
+        description="None where the model carries no training structures to measure against"
+    )
+    lowest_similarity: float | None = Field(description="None for the same reason")
     inside_count: int
     outside_count: int
     inside_score: float | None = Field(
@@ -175,11 +206,13 @@ class PredictionPoint(BaseModel):
     compound_id: str
     measured: float
     predicted: float
-    nearest_similarity: float
-    inside_domain: bool = Field(
+    nearest_similarity: float | None = Field(
+        description="None where there was nothing to measure the distance against"
+    )
+    inside_domain: bool | None = Field(
         description="The nearest training compound is at least inside_domain_above similar to "
         "this one. It says the model has seen chemistry like this, not that the prediction is "
-        "right"
+        "right. None where the similarity is not known"
     )
 
 
@@ -201,7 +234,9 @@ class SubstitutionEffect(BaseModel):
     )
     consistent: bool = Field(
         description="The mean change is larger than the spread around it. Not the same as every "
-        "pair agreeing in direction, which same_direction counts"
+        "pair agreeing in direction, which same_direction counts. Read it against the pair count: "
+        "on shuffled activity this was true of 31% of three-pair substitutions and none of 25 "
+        "with ten pairs or more"
     )
 
 

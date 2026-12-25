@@ -97,6 +97,15 @@ class SyntheticStructureConfig(BaseModel):
             "only the order the chain visits it in differs."
         ),
     )
+    vary_shapes: bool = Field(
+        default=False,
+        description=(
+            "Draw each family's own number of elements, element length and packing, so two "
+            "families are unrelated folds rather than two arrangements of the same parts. Off by "
+            "default, because every measurement recorded against this generator was made with "
+            "families built to one plan"
+        ),
+    )
     substitution_rate: float = Field(
         default=0.2, ge=0, le=1, description="Share of a member's residues changed from the fold's"
     )
@@ -195,36 +204,77 @@ def _unit(vector: NDArray[np.float64]) -> NDArray[np.float64]:
     return np.asarray(vector / length if length else [0.0, 0.0, 1.0], dtype=float)
 
 
+@dataclass(frozen=True)
+class _Plan:
+    """What one family is built from. The same for every family unless `vary_shapes` is on."""
+
+    segments: int
+    segment_length: int
+    packing: str
+
+
+_PACKINGS = ("globular", "extended", "layered")
+
+
+def _plan(config: SyntheticStructureConfig, family: int) -> _Plan:
+    """One family's plan. Walked rather than drawn, so that neighbouring families differ by
+    construction instead of by luck: two families that drew the same plan would be two
+    arrangements of the same parts, which is what `vary_shapes` exists to avoid.
+    """
+    if not config.vary_shapes:
+        return _Plan(config.segments, config.segment_length, "globular")
+    return _Plan(
+        max(config.hairpins, config.segments + family % 3),
+        config.segment_length + 5 * ((family // 3) % 2),
+        _PACKINGS[family % len(_PACKINGS)],
+    )
+
+
+def _pointing(
+    packing: str, index: int, trace: NDArray[np.float64], end: NDArray[np.float64]
+) -> NDArray[np.float64]:
+    """Where the next element should point, which is what makes one fold's shape its own."""
+    if packing == "extended":
+        # Carry on the way the chain is already going, so the fold comes out long and thin.
+        return _unit(end - trace[0])
+    if packing == "layered":
+        # Alternate between two directions across the chain's own axis, giving a flat stack.
+        across = _unit(np.cross(end - trace[0], [0.0, 0.0, 1.0]) + 1e-9)
+        return np.asarray(across if index % 2 else -across, dtype=float)
+    return _unit(trace.mean(axis=0) - end)
+
+
 def _fold(
-    generator: np.random.Generator, config: SyntheticStructureConfig
+    generator: np.random.Generator,
+    config: SyntheticStructureConfig,
+    plan: _Plan | None = None,
 ) -> tuple[NDArray[np.float64], list[tuple[Element, int, int]]]:
     """Chain secondary structure elements together, each in its own random orientation."""
+    built = plan or _Plan(config.segments, config.segment_length, "globular")
     trace = np.zeros((0, 3))
     end = np.zeros(3)
     elements: list[tuple[Element, int, int]] = []
-    for index in range(config.segments):
+    for index in range(built.segments):
         hairpin = index < config.hairpins
         kind: Element = "strand" if hairpin else ("helix" if generator.random() < 0.5 else "strand")
         rotation = _rotation(generator)
-        if index:
-            # Turn the element so that it points from the chain's end back to its centre.
-            inward = _unit(trace.mean(axis=0) - end)
-            rotation = np.asarray(_align_to(rotation[:, 2], inward) @ rotation, dtype=float)
-        shape = (
-            _hairpin(config.segment_length) if hairpin else _segment(kind, config.segment_length)
-        )
+        pointing = _pointing(built.packing, index, trace, end) if index else None
+        if pointing is not None:
+            rotation = np.asarray(_align_to(rotation[:, 2], pointing) @ rotation, dtype=float)
+        shape = _hairpin(built.segment_length) if hairpin else _segment(kind, built.segment_length)
         segment = shape @ rotation.T
-        start = end + _BOND * _unit(trace.mean(axis=0) - end if index else generator.normal(size=3))
+        away = pointing if pointing is not None else _unit(generator.normal(size=3))
+        start = end + _BOND * away
         placed = segment + start
         if hairpin:
             # Each strand of the pair is its own stated element; the turn between them, and the
             # loop after them, are not.
-            elements.append((kind, len(trace) + 1, len(trace) + config.segment_length))
+            elements.append((kind, len(trace) + 1, len(trace) + built.segment_length))
             elements.append(
                 (
                     kind,
-                    len(trace) + config.segment_length + _TURN + 1,
-                    len(trace) + 2 * config.segment_length + _TURN,
+                    len(trace) + built.segment_length + _TURN + 1,
+                    len(trace) + 2 * built.segment_length + _TURN,
                 )
             )
         else:
@@ -412,7 +462,7 @@ def generate_structures(config: SyntheticStructureConfig) -> SyntheticStructures
     generator = np.random.default_rng([config.seed, config.cohort_seed])
     documents, truth, cuts, files = {}, {}, {}, []
     for family in range(config.families):
-        shape, elements = _fold(folds, config)
+        shape, elements = _fold(folds, config, _plan(config, family))
         ancestor = folds.choice(_RESIDUES, len(shape))
         for member in range(config.members + config.permuted_members + config.split_members):
             permuted = config.members <= member < config.members + config.permuted_members

@@ -287,6 +287,7 @@ keeping on an install that several people share.
 | `uv run nexus fetch-geo GSE... DIR --value-scale log2 [--gene-symbols]` | Download an expression study from GEO, ready to register; with `--gene-symbols` also its platform's probe-to-gene annotation, which lets two platforms be compared |
 | `uv run nexus fetch-mgnify MGYS... DIR` | Download a study's taxon table from MGnify, summed to genus and ready to register |
 | `uv run nexus doctor` | Show the CPU, memory and GPU that NEXUS detects |
+| `uv run nexus check-storage [--quick]` | Check every stored report, table, model and dataset file is still there and still itself, and read every stored result back through its engine's schema; `--quick` only checks each object is present |
 
 ## Use your own data
 

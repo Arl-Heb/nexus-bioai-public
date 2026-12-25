@@ -170,6 +170,18 @@ synthetic-only any more except the generators, which stay for testing.
 
 ## Compound engine, further work
 
+- ~~Measure whether three shuffled-label repeats are control enough~~ Measured, 2026-12-25
+  (decision 282): they are not, and the engine now reports the span and warns. What is still open
+  is whether to raise the default, which costs a full cross-validation per repeat; the answer
+  probably belongs with a real activity set rather than generated compounds.
+- ~~Re-run the shuffled-target sweep (2026-12-24) on genuinely different chemistry.~~ Done,
+  2026-12-25 (decision 281). The
+  substitution-consistency half of this was done the same day (decision 280) and it did change the
+  answer, so the other is worth the time. It was taken before the compound seed moved the
+  substituent walk, so its "six cohorts" were one set of molecules with the target permuted a
+  different way each time (decision 278). The null holds, but how the engine behaves on other
+  chemistry is still unmeasured.
+
 - ~~Standardise structures before analysis~~ Done, 2026-12-22: `chem.standardise` strips salts
   and solvates, neutralises charges and picks a canonical tautomer, the engine's `standardise`
   config turns it off, and the validator warns where two records are the same structure once it
@@ -354,6 +366,11 @@ What is worth doing next, in order:
   (decision 123), from the TM-scores it already measured.
 ## Dashboard, further work (2026-12-23)
 
+- The sequence, structure and literature results now carry how much of each cluster met the rule
+  that formed it (decisions 271 to 273: `cluster_linkage`, `chained_clusters`,
+  `record_pairs_sharing_authors`). `apps/dashboard/panels.py` still shows only the count of groups
+  and calls them "Families", which is the wording the reports moved away from. Show the linked share
+  beside each group, or at least the chained count as a tile.
 - It is read-only on purpose. Submitting a run, uploading a dataset or revoking a key from the
   browser all need a cross-site request forgery token and a writer's confirmation step, neither of
   which exists; decide that before adding the first form that changes anything.
@@ -482,3 +499,14 @@ What is worth doing next, in order:
 - ~~The drawn SVGs are not byte-identical between downloads~~ Done, 2026-12-23: the clip paths
   and gradients Vega numbers per renderer are renumbered from one on the way out, so a whole
   archive, pictures included, packs the same bytes twice over.
+
+## After the integrity work (2026-12-25)
+
+- `nexus check-storage` is a command someone has to remember to run. A scheduled job, or a line in
+  the dashboard's system view, would mean nobody has to; both belong to whoever runs the install.
+- ~~Nothing ties an analysis kind to the schema its result is written with~~ Done, 2026-12-25
+  (decision 291): every engine declares `result_type`, the worker refuses a result of the wrong
+  schema for its kind, and `nexus check-storage` reads every stored result back through it. What is
+  left is the one `compound_activity` run from before the applicability domain existed, which no
+  version of today's code can read; a migration would have to write the missing fields as unknown,
+  and whether that is better than leaving the run as it was is undecided.

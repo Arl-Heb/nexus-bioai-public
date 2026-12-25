@@ -65,6 +65,9 @@ class Engine(Protocol):
     kind: ClassVar[str]
     modality: ClassVar[Modality]
     config_type: ClassVar[type[EngineConfig]]
+    # The schema `run` fills in. Declared so a stored result can be read back without running the
+    # engine again, which is how an old run is checked against today's code.
+    result_type: ClassVar[type[BaseModel]]
 
     def run(self, config: Any, inputs: EngineInputs) -> EngineOutput:  # noqa: ANN401
         ...

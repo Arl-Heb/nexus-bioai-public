@@ -283,10 +283,11 @@ def _second_pass(
         focus=float(max(laplace_square_total / pixels - (laplace_total / pixels) ** 2, 0.0)),
         saturated_fraction=saturated / pixels if np.isfinite(saturated_at) else 0.0,
         signal_to_noise=(
-            float("nan")
-            if not foreground_pixels or not background_pixels
-            else float("inf")
-            if background_spread == 0.0
+            None
+            if not foreground_pixels
+            or not background_pixels
+            # Same floating-point floor as the whole-image path in analysis.py.
+            or background_spread <= np.finfo(np.float64).eps * max(1.0, abs(background_mean))
             else (foreground_mean - background_mean) / background_spread
         ),
     )

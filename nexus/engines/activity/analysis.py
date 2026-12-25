@@ -70,6 +70,18 @@ def build_estimator(config: ActivityConfig, *, n_jobs: int) -> Pipeline:
     return Pipeline([("scale", StandardScaler(with_mean=False)), ("model", model)])
 
 
+def fit_estimator(estimator: Pipeline, features: Matrix, labels: Vector) -> Pipeline:
+    """Fit, then take the forest off its threads. Threads add the trees' answers in whatever order
+    they finish, which moves the last digits of every score, so the same run twice gave slightly
+    different numbers. Predicting a held-out fold is a few hundred rows and does not need them.
+    """
+    estimator.fit(features, labels)
+    model = estimator[-1]
+    if hasattr(model, "n_jobs"):
+        model.set_params(n_jobs=1)
+    return estimator
+
+
 def folds_by_scaffold(
     config: ActivityConfig, features: Matrix, labels: Vector, groups: Groups
 ) -> Iterator[tuple[NDArray[np.intp], NDArray[np.intp]]]:
@@ -110,8 +122,9 @@ def evaluate(
                 "A training fold holds only one class. Move the activity threshold, or use a set "
                 "with actives and inactives spread over more scaffolds."
             )
-        estimator = build_estimator(config, n_jobs=n_jobs)
-        estimator.fit(features[train], labels[train])
+        estimator = fit_estimator(
+            build_estimator(config, n_jobs=n_jobs), features[train], labels[train]
+        )
         predicted = predict(estimator, features[test], config)
         predictions[test] = predicted
         if prints is not None:
@@ -143,10 +156,11 @@ def predict(estimator: Pipeline, features: Matrix, config: ActivityConfig) -> Ve
     return np.asarray(estimator.predict(features), dtype=np.float64)
 
 
-def score_predictions(truth: Vector, predicted: Vector, config: ActivityConfig) -> float:
+def score_predictions(truth: Vector, predicted: Vector, config: ActivityConfig) -> float | None:
+    """None where an AUROC cannot be taken, which is when the held-out truth is all one class."""
     if config.task == "classification":
         if len(set(truth.tolist())) < 2:
-            return float("nan")
+            return None
         return float(roc_auc_score(truth, predicted))
     return float(r2_score(truth, predicted))
 
@@ -176,7 +190,11 @@ def shuffled_scores(
         if config.task == "classification" and len(set(shuffled.tolist())) < 2:
             continue
         outcome = evaluate(config, features, shuffled, groups, n_jobs=n_jobs)
-        results.append(float(np.mean([fold.score for fold in outcome.folds])))
+        # Same as the run itself: a fold holding out one class gives no AUROC, and averaging it in
+        # would make the whole control nan, which nothing can then be compared against.
+        scored = [fold.score for fold in outcome.folds if fold.score is not None]
+        if scored:
+            results.append(float(np.mean(scored)))
     return results
 
 
@@ -246,8 +264,10 @@ def prediction_rows(
             compound_id=compound.identifier,
             measured=float(truth),
             predicted=float(guess),
-            nearest_similarity=float(distance),
-            inside_domain=bool(distance >= threshold),
+            # A model that carries no training structures leaves the distance unknown, and an
+            # unknown distance is not the same as a distant one.
+            nearest_similarity=float(distance) if np.isfinite(distance) else None,
+            inside_domain=bool(distance >= threshold) if np.isfinite(distance) else None,
         )
         for compound, truth, guess, distance in zip(
             compounds, measured, predicted, similarity, strict=True

@@ -37,7 +37,9 @@ def principal_coordinates(distances: Floats, axes: int) -> tuple[Floats, Floats,
     positive = values > 1e-12
     coordinates = vectors[:, positive] * np.sqrt(values[positive])
     explained = values[positive] / values[positive].sum()
-    negative = -values[values < 0].sum() / np.abs(values).sum() if np.abs(values).sum() else 0.0
+    total = np.abs(values).sum()
+    # Negating a sum of nothing gives -0.0, which prints as a negative share.
+    negative = -values[values < 0].sum() / total if total and (values < 0).any() else 0.0
     kept = min(axes, coordinates.shape[1])
     return coordinates[:, :kept], explained[:kept], float(negative)
 

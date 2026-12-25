@@ -386,7 +386,8 @@ def test_a_test_with_nothing_to_go_on_answers_that_rather_than_failing() -> None
 
     assert tested.events == 1
     assert np.isnan(tested.statistic[0])
-    assert np.isnan(tested.global_p_value)
+    # Nothing to test leaves no global statistic, rather than a nan nobody can store (decision 286).
+    assert tested.global_p_value is None
 
 
 MATRIX = "expression_matrix.csv"
@@ -419,6 +420,42 @@ def cohort(**changes: object) -> SyntheticDataset:
         "survival_feature_amplitude": 1.5,
     }
     return generate(SyntheticConfig.model_validate(settings | changes))
+
+
+def test_a_curve_with_more_changes_than_a_result_holds_is_thinned_not_cut(
+    tmp_path: Path,
+) -> None:
+    """It used to keep the first 400 changes, so a long study's curve simply ended part way.
+
+    Measured here and at 2,000 subjects (1,361 changes): the thinned curve sits within 0.004 of
+    the estimate at every time the estimate really changes.
+    """
+    data = cohort(subjects=900, features=20)
+    data.write(tmp_path)
+    inputs = EngineInputs(data.manifest, {MATRIX: tmp_path / MATRIX, METADATA: tmp_path / METADATA})
+    output = SurvivalEngine().run(
+        SurvivalConfig.model_validate(
+            {"time_column": "time_to_event", "event_column": "event", "screen_features": False}
+        ),
+        inputs,
+    )
+    result = output.result
+    assert isinstance(result, SurvivalResult)
+    curve = result.overall
+    assert len(curve.steps) == 400 < curve.step_count
+    assert any("Thinned to 400 steps" in item for item in result.warnings)
+
+    rows = [line.split(",") for line in output.tables["curves"].decode().splitlines()[1:]]
+    assert len(rows) == curve.step_count, "curves.csv holds every change"
+    times = np.array([float(row[1]) for row in rows])
+    survival = np.array([float(row[2]) for row in rows])
+    kept_times = np.array([step.time for step in curve.steps])
+    kept_survival = np.array([step.survival for step in curve.steps])
+    # What a step-after line draws at each real change time, against the estimate there.
+    drawn = kept_survival[np.searchsorted(kept_times, times, side="right") - 1]
+    assert np.abs(drawn - survival).max() < 0.01
+    # The last change is kept, which is what stops the curve ending early.
+    assert kept_times[-1] == pytest.approx(times[-1])
 
 
 def test_the_engine_finds_the_feature_the_clock_was_built_from(tmp_path: Path) -> None:
@@ -530,6 +567,16 @@ def test_a_missing_or_negative_time_is_refused(tmp_path: Path) -> None:
         run(data, tmp_path)
 
 
+def test_a_covariate_that_is_not_there_is_told_what_is(tmp_path: Path) -> None:
+    """A misspelled column used to get the name back and nothing else."""
+    with pytest.raises(InvalidInputError) as raised:
+        run(cohort(), tmp_path, numeric_covariates=["batchh"])
+    message = raised.value.message
+    assert "no column 'batchh'" in message
+    assert "Did you mean 'batch'?" in message
+    assert "It has: " in message
+
+
 def test_the_outcome_cannot_also_be_a_covariate() -> None:
     with pytest.raises(ValidationError, match="the outcome"):
         SurvivalConfig(time_column="t", event_column="e", numeric_covariates=["t"])
@@ -627,7 +674,9 @@ def test_the_report_and_figure_show_an_effect_that_did_not_hold_still(tmp_path: 
     assert check.transform == "rank"
     assert check.events == result.event_count
     assert [term.name for term in check.terms] == ["condition=control"]
+    assert check.terms[0].p_value is not None
     assert check.terms[0].p_value < 0.05
+    assert check.global_p_value is not None
     assert check.global_p_value < 0.05
     assert any("did not hold still" in warning for warning in result.warnings)
 
@@ -1202,6 +1251,7 @@ def test_the_engine_finds_an_exposure_that_begins_partway_through(tmp_path: Path
     assert effect.lower is not None
     assert effect.upper is not None
     assert effect.lower < np.exp(data.true_hazards["exposed"]) < effect.upper
+    assert effect.p_value is not None
     assert effect.p_value < 0.01
     assert effect.direction == "shorter"
     # The assumption nobody can check is stated rather than left to the reader to notice.

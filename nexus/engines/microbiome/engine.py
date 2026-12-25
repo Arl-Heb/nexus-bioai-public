@@ -6,10 +6,12 @@ from typing import Any, ClassVar
 import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
+from pydantic import BaseModel
 from scipy import stats
 from scipy.stats import spearmanr
 
 from nexus.core.errors import InvalidInputError
+from nexus.core.text import no_such_column
 from nexus.datasets.expression import load_expression
 from nexus.datasets.manifest import DatasetManifest, Modality
 from nexus.datasets.taxonomy import aggregate
@@ -80,6 +82,7 @@ from nexus.engines.microbiome.schemas import (
 from nexus.engines.ordination import principal_coordinates
 from nexus.engines.reporting import (
     BANNER,
+    agree,
     bullets,
     dataset_section,
     escape,
@@ -231,12 +234,13 @@ def _subjects(
     if config.subject_column is None:
         return None
     if config.subject_column not in metadata.columns:
-        raise InvalidInputError(f"The metadata has no column {config.subject_column!r}")
+        raise InvalidInputError(no_such_column(config.subject_column, metadata.columns))
     subjects = metadata[config.subject_column].astype("string").reindex(samples)
     blank = [str(sample) for sample in samples if not str(subjects[sample]).strip()]
     if blank:
         raise InvalidInputError(
-            f"{len(blank)} samples name no subject in {config.subject_column!r}, so they cannot be "
+            f"{many(len(blank), 'sample')} {agree(len(blank), 'names', 'name')} no subject in "
+            f"{config.subject_column!r}, so they cannot be "
             "grouped by subject"
         )
     crossing = [
@@ -246,7 +250,8 @@ def _subjects(
     ]
     if crossing and not paired:
         raise InvalidInputError(
-            f"{len(crossing)} subjects have samples in more than one group, for example "
+            f"{many(len(crossing), 'subject')} {agree(len(crossing), 'has', 'have')} samples in "
+            "more than one group, for example "
             f"{', '.join(crossing[:3])}. Set design to 'paired' to compare each subject with "
             "itself, or give a subject column in which every subject sits in one group."
         )
@@ -254,7 +259,8 @@ def _subjects(
         complete = int(subjects.nunique())
         if complete < _MINIMUM_PAIRS:
             raise InvalidInputError(
-                f"{complete} subjects appear in every group; at least {_MINIMUM_PAIRS} are needed "
+                f"{many(complete, 'subject')} {agree(complete, 'appears', 'appear')} in every "
+                f"group; at least {_MINIMUM_PAIRS} are needed "
                 "for a paired comparison"
             )
         return subjects
@@ -326,7 +332,9 @@ def _gradients(
     found = []
     for column in config.gradient_columns:
         if column not in metadata.columns:
-            raise InvalidInputError(f"The metadata has no column {column!r} to test as a gradient")
+            raise InvalidInputError(
+                no_such_column(column, metadata.columns, purpose="to test as a gradient")
+            )
         values = pd.to_numeric(metadata.loc[samples, column], errors="coerce")
         if values.isna().any():
             raise InvalidInputError(
@@ -366,7 +374,8 @@ def _contaminant_lines(parsed: MicrobiomeResult) -> list[str]:
     return [
         "## What the blanks hold",
         "",
-        f"{parsed.blank_count} negative controls were read, and "
+        f"{many(parsed.blank_count, 'negative control')} "
+        f"{agree(parsed.blank_count, 'was', 'were')} read, and "
         f"{many(parsed.suspected_contaminant_count, 'taxon', 'taxa')} came out doubtful"
         + (
             f", the {len(parsed.suspected_contaminants)} most doubtful of them below."
@@ -567,11 +576,12 @@ def _concentration_suspects(
     if column is None:
         return []
     if column not in metadata.columns:
-        raise InvalidInputError(f"The metadata has no column {column!r}")
+        raise InvalidInputError(no_such_column(column, metadata.columns))
     values = pd.to_numeric(metadata.loc[counts.index, column], errors="coerce")
     if values.isna().any():
         raise InvalidInputError(
-            f"{int(values.isna().sum())} samples have no number in {column!r}. A DNA "
+            f"{many(int(values.isna().sum()), 'sample')} "
+            f"{agree(int(values.isna().sum()), 'has', 'have')} no number in {column!r}. A DNA "
             "concentration is needed for every sample the method is run on."
         )
     if (values <= 0).any():
@@ -612,7 +622,9 @@ def _factors(
     found = []
     for column in config.factor_columns:
         if column not in metadata.columns:
-            raise InvalidInputError(f"The metadata has no column {column!r} to test as a factor")
+            raise InvalidInputError(
+                no_such_column(column, metadata.columns, purpose="to test as a factor")
+            )
         values = metadata.loc[samples, column].astype(str)
         levels = sorted(values.unique())
         if len(levels) < 2:
@@ -706,7 +718,9 @@ def _crossed(
         first, second = (name.strip() for name in pair.split("*"))
         for column in (first, second):
             if column not in metadata.columns:
-                raise InvalidInputError(f"The metadata has no column {column!r} to cross")
+                raise InvalidInputError(
+                    no_such_column(column, metadata.columns, purpose="to cross")
+                )
         left_values = metadata.loc[samples, first].astype(str)
         right_values = metadata.loc[samples, second].astype(str)
         left, left_levels = _design_of(left_values)
@@ -961,7 +975,7 @@ def _complete_subjects(
     if config.subject_column is None:
         raise InvalidInputError("A paired design needs subject_column, which names the subject")
     if config.subject_column not in metadata.columns:
-        raise InvalidInputError(f"The metadata has no column {config.subject_column!r}")
+        raise InvalidInputError(no_such_column(config.subject_column, metadata.columns))
     subjects = metadata[config.subject_column].astype("string").reindex(counts.index)
     seen = groups.groupby(subjects, observed=True).nunique()
     complete = set(seen[seen == len(config.groups)].index)
@@ -994,7 +1008,7 @@ def _crossover_periods(
         return None
     if config.period_column not in metadata.columns:
         raise InvalidInputError(
-            f"The metadata has no column {config.period_column!r}",
+            no_such_column(config.period_column, metadata.columns),
             [{"code": "no_period_column", "column": config.period_column}],
         )
     levels = list(frames)
@@ -1248,6 +1262,7 @@ class MicrobiomeEngine:
     kind: ClassVar[str] = "microbiome_profile"
     modality: ClassVar[Modality] = Modality.MICROBIOME
     config_type: ClassVar[type[EngineConfig]] = MicrobiomeConfig
+    result_type: ClassVar[type[BaseModel]] = MicrobiomeResult
 
     def run(self, config: MicrobiomeConfig, inputs: EngineInputs) -> EngineOutput:
         inputs.report_stage("loading")
@@ -1272,7 +1287,7 @@ class MicrobiomeEngine:
             )
             counts = summed.counts
         if config.group_column not in metadata.columns:
-            raise InvalidInputError(f"The metadata has no column {config.group_column!r}")
+            raise InvalidInputError(no_such_column(config.group_column, metadata.columns))
         groups = metadata[config.group_column].astype("string")
         blanks = (
             counts[(groups == str(config.blank_value)).to_numpy()] if config.blank_value else None
@@ -1307,7 +1322,7 @@ class MicrobiomeEngine:
         missing = [name for name in covariates if name not in metadata.columns]
         if missing:
             raise InvalidInputError(
-                "The metadata has no column " + ", ".join(repr(name) for name in missing)
+                no_such_column(missing, metadata.columns, purpose="to adjust for")
             )
 
         inputs.report_stage("diversity")
@@ -2055,16 +2070,29 @@ class MicrobiomeEngine:
             )
         if subjects is not None and int(subjects.nunique()) < len(counts):
             warnings.append(
-                f"{len(counts)} samples came from {int(subjects.nunique())} subjects. The "
+                f"{many(len(counts), 'sample')} came from "
+                f"{many(int(subjects.nunique()), 'subject')}. The "
                 "diversity and taxon tests use each subject's mean, so a subject read several "
                 "times counts once, and the PERMANOVA permutes whole subjects."
             )
-        thrown = int(counts.sum(axis=1).sum() - rarefied.to_numpy().sum())
+        total_reads = int(counts.sum(axis=1).sum())
+        thrown = total_reads - int(rarefied.to_numpy().sum())
         if thrown:
-            warnings.append(f"Rarefaction to {depth} reads discarded {thrown} reads in total.")
+            warnings.append(
+                f"Rarefaction to {many(depth, 'read')} discarded {thrown} of the "
+                f"{total_reads} reads in the table, {thrown / total_reads:.0%} of them. The depth "
+                + (
+                    "is the shallowest sample's, so one sample read far less deeply than the rest "
+                    "costs every other sample its depth."
+                    if config.rarefaction_depth is None
+                    else "was set in the configuration."
+                )
+            )
         if dropped:
             warnings.append(
-                f"{len(dropped)} subjects were read in only some of the groups and were left out "
+                f"{many(len(dropped), 'subject')} "
+                f"{agree(len(dropped), 'was', 'were')} read in only some of the groups and "
+                "left out "
                 f"of the paired comparison, for example {', '.join(dropped[:3])}. A subject with "
                 "no second measurement carries no difference."
             )

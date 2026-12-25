@@ -3,6 +3,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from nexus.engines.base import EngineConfig
+from nexus.engines.clustering import ClusterLinkage
 from nexus.engines.ordination import SimilarityMap
 
 
@@ -27,7 +28,11 @@ class StructureConfig(EngineConfig):
         default=4.0,
         gt=0,
         le=20,
-        description="Angstrom. Pairs above this are reported but not treated as the same fold.",
+        description=(
+            "Angstrom. Pairs above this are reported but not treated as the same fold. Read "
+            "only when residues are paired by sequence: a shape pairing has a TM-score, and "
+            "min_tm_score decides the fold there."
+        ),
     )
     min_aligned_residues: int = Field(
         default=20,
@@ -150,6 +155,17 @@ class StructureResult(BaseModel):
     chains: list[ChainDescription]
     pairs: list[StructurePair]
     clusters: list[str]
+    cluster_linkage: list[ClusterLinkage] = Field(
+        default_factory=list,
+        description="One entry per cluster, in the same order, saying how much of it met the rule",
+    )
+    chained_clusters: int = Field(
+        default=0,
+        description=(
+            "Clusters holding members that were not called the same fold as one another, so "
+            "single linkage reached them through somebody else"
+        ),
+    )
     similarity_map: SimilarityMap | None = Field(
         default=None,
         description=(

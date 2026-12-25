@@ -3,15 +3,20 @@
 from collections.abc import Mapping
 from typing import Any, ClassVar
 
+from pydantic import BaseModel
+
 from nexus.datasets.manifest import DatasetManifest, Modality
 from nexus.datasets.structures import MIN_CHAIN_RESIDUES, StructureChain, load_structures
 from nexus.engines.base import EngineConfig, EngineInputs, EngineOutput
+from nexus.engines.clustering import ClusterLinkage, pairs_within
 from nexus.engines.ordination import MAXIMUM_POINTS, similarity_map
 from nexus.engines.reporting import (
     BANNER,
+    agree,
     bullets,
     dataset_section,
     escape,
+    many,
     number,
     reproducibility_section,
     table,
@@ -23,6 +28,8 @@ _REPORTED_ROWS = 50
 # The TM-score threshold was calibrated on whole domains. Below about this length a match
 # over part of a chain reaches it between folds that are not related.
 _SHORT_CHAIN = 80
+# What max_rmsd is when nobody has touched it, so a run can say the setting reached nothing.
+_DEFAULT_RMSD = float(StructureConfig.model_fields["max_rmsd"].default)
 # How far the inferred helix fraction may sit from the stated one, on average, before the
 # inference is worth a warning of its own.
 _HELIX_DISAGREEMENT = 0.2
@@ -66,6 +73,7 @@ class ProteinStructureEngine:
     kind: ClassVar[str] = "protein_structure_comparison"
     modality: ClassVar[Modality] = Modality.STRUCTURE
     config_type: ClassVar[type[EngineConfig]] = StructureConfig
+    result_type: ClassVar[type[BaseModel]] = StructureResult
 
     def run(self, config: StructureConfig, inputs: EngineInputs) -> EngineOutput:
         inputs.report_stage("loading")
@@ -141,7 +149,8 @@ class ProteinStructureEngine:
         if lone_strands:
             longest = max(lone_strands, key=lambda pair: pair[1].residues)
             warnings.append(
-                f"{len(lone_strands)} stated strands pair with no other strand of their own "
+                f"{many(len(lone_strands), 'stated strand')} "
+                f"{agree(len(lone_strands), 'pairs', 'pair')} with no other strand of their own "
                 f"structure, their own chain and its siblings both, the longest being residues "
                 f"{longest[1].first_residue}-{longest[1].last_residue} of {longest[0]}, "
                 f"{longest[1].residues} residues. A sheet can still be completed by a chain this "
@@ -151,7 +160,8 @@ class ProteinStructureEngine:
         across = sum(item.strands_paired_across_chains for item in descriptions)
         if across:
             warnings.append(
-                f"{across} stated strands pair with a strand in another chain of their own "
+                f"{many(across, 'stated strand')} {agree(across, 'pairs', 'pair')} with a "
+                "strand in another chain of their own "
                 "structure and with none of their own. That is an ordinary sheet spanning two "
                 "chains, not a fault; it is said because a chain read on its own would have "
                 "been called unpaired."
@@ -165,6 +175,15 @@ class ProteinStructureEngine:
                 "identity describe a match the sequence alignment cannot reproduce. On "
                 "generated folds the cut is named within about three residues of where the "
                 "chain was really joined."
+            )
+        if config.pairing == "structure" and config.max_rmsd != _DEFAULT_RMSD:
+            # It reached nothing: a shape pairing is judged on its TM-score. Better said than
+            # left for the reader to work out from a threshold that moved no answer.
+            warnings.append(
+                f"max_rmsd was set to {config.max_rmsd:g} angstrom and decided nothing, because "
+                "these chains were paired by shape and a shape pairing is judged on its "
+                f"TM-score against min_tm_score ({config.min_tm_score:g}). Pair by sequence to "
+                "have the deviation decide the fold."
             )
         short = [chain.name for chain in usable if len(chain) < _SHORT_CHAIN]
         # This used to be said only for structural pairing. The threshold it is about is the
@@ -185,6 +204,31 @@ class ProteinStructureEngine:
                 "be reported, so no deviation is given for them."
             )
         groups = cluster(pairs, names)
+        same_fold = {
+            (pair.first, pair.second) if pair.first <= pair.second else (pair.second, pair.first)
+            for pair in pairs
+            if pair.same_fold
+        }
+        linkage = [
+            ClusterLinkage(
+                members=len(members),
+                pairs=len(member_pairs),
+                pairs_linked=sum(pair in same_fold for pair in member_pairs),
+            )
+            for members, member_pairs in (
+                (group.split(", "), pairs_within(group.split(", "))) for group in groups
+            )
+        ]
+        chained = [entry for entry in linkage if entry.pairs_linked < entry.pairs]
+        if chained:
+            loosest = max(chained, key=lambda entry: entry.pairs - entry.pairs_linked)
+            warnings.append(
+                "Members not called the same fold as one another turned up in "
+                f"{many(len(chained), 'cluster')}. The loosest has {loosest.members} chains, of "
+                f"which {loosest.pairs_linked} of {loosest.pairs} pairs were called the same "
+                "fold. Clusters are single linkage, so one chain resembling the next is enough to "
+                "join them all."
+            )
         of_cluster = {
             # "Fold", not "Cluster": the map's legend is titled Fold and the lone structures
             # are already "Own fold", so two words for one thing were on the same picture.
@@ -211,6 +255,8 @@ class ProteinStructureEngine:
                 chains=descriptions,
                 pairs=pairs,
                 clusters=groups,
+                cluster_linkage=linkage,
+                chained_clusters=len(chained),
                 similarity_map=placed,
                 methods=[
                     (
@@ -307,8 +353,10 @@ class ProteinStructureEngine:
                 else "Residues were paired by sequence alignment."
             ),
             "",
-            f"{matched} of {len(parsed.pairs)} matched pairs are within the threshold, out of "
-            f"{parsed.compared_pairs} pairs compared, forming {len(parsed.clusters)} clusters.",
+            f"{matched} of {many(len(parsed.pairs), 'matched pair')} "
+            f"{agree(len(parsed.pairs), 'is', 'are')} within the threshold, out of "
+            f"{many(parsed.compared_pairs, 'pair')} compared, forming "
+            f"{many(len(parsed.clusters), 'cluster')}.",
             "",
             *table(
                 [
@@ -347,7 +395,17 @@ class ProteinStructureEngine:
             ),
             "Clusters:",
             "",
-            *bullets(escape(group) for group in parsed.clusters[:_REPORTED_ROWS]),
+            *bullets(
+                f"{escape(group)} ({entry.pairs_linked} of "
+                f"{many(entry.pairs, 'pair')} called the same fold)"
+                if entry.pairs
+                else escape(group)
+                for group, entry in zip(
+                    parsed.clusters[:_REPORTED_ROWS],
+                    parsed.cluster_linkage[:_REPORTED_ROWS],
+                    strict=False,
+                )
+            ),
             "## Warnings",
             "",
             *bullets(escape(warning) for warning in parsed.warnings),

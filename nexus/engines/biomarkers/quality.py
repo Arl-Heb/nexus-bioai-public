@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
+from nexus.core.text import agree, many
 from nexus.datasets.checks import Issue
 from nexus.engines.biomarkers.preprocessing import AnalysisData
 from nexus.engines.biomarkers.schemas import (
@@ -62,11 +63,23 @@ def assess_quality(data: AnalysisData, positive: str, negative: str) -> QualityR
     association = None if data.batches is None else cramers_v(data.batches, data.labels)
 
     if outliers.any():
-        warn("outlier_samples", f"{int(outliers.sum())} samples have an unusual median expression")
+        count = int(outliers.sum())
+        warn(
+            "outlier_samples",
+            f"{many(count, 'sample')} {agree(count, 'has', 'have')} an unusual median expression",
+        )
     if zero_variance:
-        warn("zero_variance", f"{zero_variance} features do not vary and are ignored by models")
+        warn(
+            "zero_variance",
+            f"{many(zero_variance, 'feature')} {agree(zero_variance, 'does', 'do')} not vary and "
+            f"{agree(zero_variance, 'is', 'are')} ignored by models",
+        )
     if duplicates.any():
-        warn("duplicate_profiles", f"{int(duplicates.sum())} samples have identical profiles")
+        same = int(duplicates.sum())
+        warn(
+            "duplicate_profiles",
+            f"{many(same, 'sample')} {agree(same, 'has', 'have')} identical profiles",
+        )
     if min(positives, negatives) / len(data.labels) < _IMBALANCE_THRESHOLD:
         warn("class_imbalance", f"Classes are imbalanced: {positives} {positive}, {negatives} "
              f"{negative}")  # fmt: skip

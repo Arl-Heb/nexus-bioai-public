@@ -1,5 +1,7 @@
 """Placing items from their distances, shared by the engines that have distances."""
 
+import math
+
 import numpy as np
 import pytest
 from scipy.spatial.distance import squareform
@@ -74,3 +76,15 @@ def test_structure_a_plane_cannot_hold_shows_in_the_axes() -> None:
     # The arrangement is Euclidean in three dimensions, so nothing is lost to a negative
     # eigenvalue; what the picture loses is the third axis it cannot draw.
     assert built.negative_eigenvalue_fraction == pytest.approx(0.0, abs=1e-9)
+
+
+def test_the_negative_share_of_a_flat_arrangement_is_not_a_negative_zero() -> None:
+    """Negating the sum of an empty selection gives -0.0, which a report prints with its sign."""
+    simplex = np.array(
+        [[0.0, 1.0, 1.0, 1.0], [1.0, 0.0, 1.0, 1.0], [1.0, 1.0, 0.0, 1.0], [1.0, 1.0, 1.0, 0.0]]
+    )
+    built = place(["a", "b", "c", "d"], simplex)
+    assert built is not None
+    assert built.negative_eigenvalue_fraction == 0.0
+    assert math.copysign(1.0, built.negative_eigenvalue_fraction) == 1.0
+    assert f"{built.negative_eigenvalue_fraction:.1%}" == "0.0%"

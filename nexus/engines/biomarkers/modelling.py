@@ -18,6 +18,7 @@ from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 from nexus.engines.biomarkers.batch import BatchCorrection, fit_batch_correction
 from nexus.engines.biomarkers.evaluation import (
+    MIN_CLASS_SIZE_FOR_AUROC,
     Floats,
     Indices,
     classification_metrics,
@@ -320,13 +321,22 @@ def _explain(
 ) -> list[FeatureImportance]:
     """Which features the model uses. Not evidence of cause."""
     classifier = pipeline[-1]
+    labels = test_labels.to_numpy(dtype=np.int64)
+    positives = int(labels.sum())
+    # The importance is an AUROC lost, and the engine already refuses to report an AUROC from
+    # fewer than five of a class. A drop measured on two held-out samples is one of three numbers.
+    measurable = min(positives, len(labels) - positives) >= MIN_CLASS_SIZE_FOR_AUROC
     # Permuting only the selected features is enough: the model ignores all others.
-    means, deviations = _permutation_importance(
-        classifier,
-        np.asarray(pipeline[:-1].transform(test_values)),
-        test_labels.to_numpy(dtype=np.int64),
-        config.permutation_repeats,
-        config.seed,
+    means, deviations = (
+        _permutation_importance(
+            classifier,
+            np.asarray(pipeline[:-1].transform(test_values)),
+            labels,
+            config.permutation_repeats,
+            config.seed,
+        )
+        if measurable
+        else (None, None)
     )
     native = (
         classifier.coef_[0] if hasattr(classifier, "coef_") else classifier.feature_importances_
@@ -335,12 +345,13 @@ def _explain(
         FeatureImportance(
             feature_id=feature,
             native_importance=float(native[i]),
-            permutation_importance=float(means[i]),
-            permutation_sd=float(deviations[i]),
+            permutation_importance=None if means is None else float(means[i]),
+            permutation_sd=None if deviations is None else float(deviations[i]),
             selection_frequency=selections.get(feature, 0) / folds,
         )
         for i, feature in enumerate(selected_names(pipeline))
     ]
     return sorted(
-        features, key=lambda item: (-item.permutation_importance, -abs(item.native_importance))
+        features,
+        key=lambda item: (-(item.permutation_importance or 0.0), -abs(item.native_importance)),
     )

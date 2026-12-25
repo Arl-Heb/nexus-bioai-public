@@ -28,8 +28,10 @@ def _models(suffix: str | None = None) -> list[type[BaseModel]]:
 
 
 # Walking the package rather than listing the engines: a setting added next week is covered.
+# Settings is a configuration model in everything but its name, and matching on "Config" alone let
+# ten of its fields go undescribed, including the rate limits and the storage quota.
 def test_every_configuration_field_describes_itself() -> None:
-    models = _models("Config")
+    models = _models("Config") + _models("Settings")
     assert len(models) > 15
     bare = [
         f"{model.__name__}.{field}"

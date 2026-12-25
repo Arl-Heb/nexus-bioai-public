@@ -16,6 +16,7 @@ import httpx2 as httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 from nexus.core.errors import ToolUnavailableError
+from nexus.core.text import agree, many
 from nexus.datasets.features import ENTREZ_COLUMN, FEATURE_COLUMN, GENE_COLUMN
 from nexus.datasets.manifest import (
     Access,
@@ -429,7 +430,8 @@ def fetch(query: GeoQuery, client: httpx.Client | None = None) -> FetchedSeries:
             f"features, stated by whoever fetched the study to be on the {query.value_scale} "
             f"scale, which the file itself does not record. "
             + (
-                f"{len(without_values)} samples named in the header were left out, because the "
+                f"{many(len(without_values), 'sample')} named in the header "
+                f"{agree(len(without_values), 'was', 'were')} left out, because the "
                 "value table held nothing for them. "
                 if without_values
                 else ""

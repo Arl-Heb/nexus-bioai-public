@@ -177,6 +177,16 @@ def _axes_of(spec: Mapping[str, Any]) -> list[tuple[str, str]]:
     return found
 
 
+def _eigenvalue_note(negative: float, noun: str) -> str:
+    """What the flat picture cannot hold. Nothing negative is worth saying plainly."""
+    if negative <= 0:
+        return f"No eigenvalue is negative, so the page holds the {noun} as they are."
+    return (
+        f"{negative:.1%} of the eigenvalue total is negative, which is the part of the "
+        f"{noun} this flat picture cannot hold."
+    )
+
+
 def _base(title: str, subtitle: str, values: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     return {
         "$schema": SCHEMA,
@@ -734,8 +744,7 @@ def ordination(result: Mapping[str, Any]) -> Figure | None:
         f"{ordination_result['method']} of {len(values)} samples",
         f"Axis 1 holds {shares[0]:.1%} of the variation, axis 2 "
         f"{shares[1] if len(shares) > 1 else 0:.1%}.{measured} "
-        f"{negative:.1%} of the eigenvalue total is negative, which is the part of the "
-        "dissimilarity this flat picture cannot hold.",
+        + _eigenvalue_note(negative, "dissimilarity"),
         values,
     )
     spec["mark"] = {"type": "circle", "size": 90, "opacity": 0.8}
@@ -1419,7 +1428,10 @@ def object_sizes(result: Mapping[str, Any], limit: int = 5000) -> Figure | None:
     scaled = all(item.get("area_um2") is not None for item in objects)
     field = "area_um2" if scaled else "area"
     unit = "square micrometres" if scaled else "pixels"
-    shown = objects[:limit]
+    # Thinned, not truncated: the objects arrive image by image, so the first few thousand are
+    # the first few images, which in a grouped study can be one group's images alone.
+    step = max(-(-len(objects) // limit), 1)
+    shown = objects[::step]
     values = [
         {
             "Area": item[field],
@@ -1428,8 +1440,9 @@ def object_sizes(result: Mapping[str, Any], limit: int = 5000) -> Figure | None:
         }
         for item in shown
     ]
+    counted = result.get("object_count") or len(objects)
     spec = _base(
-        f"Object area over {len(values)} objects",
+        f"Object area over {counted} objects",
         f"Measured in {unit}."
         + (
             ""
@@ -1438,8 +1451,8 @@ def object_sizes(result: Mapping[str, Any], limit: int = 5000) -> Figure | None:
             "another dataset's."
         )
         + (
-            f" {len(objects) - len(shown)} further objects are not drawn."
-            if len(objects) > len(shown)
+            f" {len(values)} of them are drawn, taken evenly across the set."
+            if len(values) < counted
             else ""
         ),
         values,
@@ -1995,16 +2008,29 @@ def measure_differences(result: Mapping[str, Any]) -> Figure | None:
             "First mean": item["first_mean"],
             "Second mean": item["second_mean"],
             "q-value": item["q_value"],
-            "Status": "q <= 0.05" if item["q_value"] <= 0.05 else "q > 0.05",
+            "Status": (
+                "not tested"
+                if item["q_value"] is None
+                else "q <= 0.05"
+                if item["q_value"] <= 0.05
+                else "q > 0.05"
+            ),
         }
         for item in comparisons
     ]
+    untested = sum(1 for item in values if item["Status"] == "not tested")
     spec = _base(
         f"{len(values)} measures compared between the groups",
         f"{result.get('first_group_images', 0)} images against "
         f"{result.get('second_group_images', 0)}. Welch's t-test over images with "
         "Benjamini-Hochberg correction. The bar is the change relative to the first group's "
-        "mean, so measures in different units sit on one axis.",
+        "mean, so measures in different units sit on one axis."
+        + (
+            f" {untested} could not be tested, because neither group varied or too few images "
+            "carried the measure; their bars are drawn in grey without a q-value."
+            if untested
+            else ""
+        ),
         values,
     )
     spec["height"] = max(180, 22 * len(values))
@@ -2025,7 +2051,10 @@ def measure_differences(result: Mapping[str, Any]) -> Figure | None:
         "color": {
             "field": "Status",
             "type": "nominal",
-            "scale": {"domain": ["q <= 0.05", "q > 0.05"], "range": [ACCENT, MUTED]},
+            "scale": {
+                "domain": ["q <= 0.05", "q > 0.05", "not tested"],
+                "range": [ACCENT, MUTED, GUIDE],
+            },
             "legend": {"title": None},
         },
         "tooltip": [
@@ -2697,6 +2726,13 @@ def sample_quality(quality: Mapping[str, Any]) -> Figure | None:
     )
 
 
+def _domain_label(inside: bool | None) -> str:
+    """A distance nobody could measure is not a distant one."""
+    if inside is None:
+        return "not known"
+    return "inside the domain" if inside else "outside it"
+
+
 def activity_fit(result: Mapping[str, Any], title: str = "") -> Figure | None:
     """Measured against predicted, held-out compounds only."""
     points = [
@@ -2714,7 +2750,7 @@ def activity_fit(result: Mapping[str, Any], title: str = "") -> Figure | None:
             "Measured": point["measured"],
             "Predicted": point["predicted"],
             "Nearest training compound": point.get("nearest_similarity"),
-            "Chemistry": "inside the domain" if point.get("inside_domain") else "outside it",
+            "Chemistry": _domain_label(point.get("inside_domain")),
         }
         for point in points
     ]
@@ -2723,6 +2759,7 @@ def activity_fit(result: Mapping[str, Any], title: str = "") -> Figure | None:
     metric = performance.get("metric") or result.get("metric") or "score"
     score = performance.get("mean", result.get("external_score"))
     inside = sum(1 for point in values if point["Chemistry"] == "inside the domain")
+    unknown = sum(1 for point in values if point["Chemistry"] == "not known")
     low = min(min(point["Measured"], point["Predicted"]) for point in values)
     high = max(max(point["Measured"], point["Predicted"]) for point in values)
     subtitle = (
@@ -2731,11 +2768,14 @@ def activity_fit(result: Mapping[str, Any], title: str = "") -> Figure | None:
         else f"{len(values)} held-out compounds. "
     )
     subtitle += (
-        f"{inside} sit inside the model's applicability domain "
+        "The model carries no training structures, so whether any of these compounds is "
+        "chemistry it has seen could not be worked out. "
+        if unknown == len(values)
+        else f"{inside} sit inside the model's applicability domain "
         f"(Tanimoto {domain.get('threshold', 0.4):g} to the nearest compound it trained on) and "
-        f"{len(values) - inside} outside it, where a prediction is extrapolation. "
-        "The dashed line is a perfect prediction."
+        f"{len(values) - inside - unknown} outside it, where a prediction is extrapolation. "
     )
+    subtitle += "The dashed line is a perfect prediction."
     spec = _base(title or "Measured against predicted", subtitle, values)
     spec["layer"] = [
         {
@@ -2754,7 +2794,10 @@ def activity_fit(result: Mapping[str, Any], title: str = "") -> Figure | None:
                     "field": "Chemistry",
                     "type": "nominal",
                     "scale": _shown(
-                        ["inside the domain", "outside it"], [ACCENT, CONTRAST], values, "Chemistry"
+                        ["inside the domain", "outside it", "not known"],
+                        [ACCENT, CONTRAST, MUTED],
+                        values,
+                        "Chemistry",
                     ),
                     "legend": {"title": "Chemistry"},
                 },
@@ -3398,8 +3441,7 @@ def distance_map(result: Mapping[str, Any], limit: int = 3000) -> Figure | None:
         f"{len(values)} items placed by how different they are",
         f"{placed.get('distance', 'The distance between two of them')} is the distance. "
         f"{placed.get('method', 'Multidimensional scaling')}. Axis 1 holds {shares[0]:.1%} of "
-        f"the variation, axis 2 {second:.1%}. {negative:.1%} of the eigenvalue total is "
-        "negative, which is the part of the distances this flat picture cannot hold.",
+        f"the variation, axis 2 {second:.1%}. " + _eigenvalue_note(negative, "distances"),
         values,
     )
     spec["mark"] = {"type": "circle", "size": 70, "opacity": 0.75}
@@ -3771,11 +3813,26 @@ def survival_curves(result: Mapping[str, Any]) -> Figure | None:
         if isinstance(comparison, Mapping) and comparison.get("p_value") is not None
         else ""
     )
+    # A curve with more changes than a result carries is thinned, not cut short; say so on the
+    # figure, because the picture is the same shape either way and a reader cannot tell.
+    partial = [
+        str(curve.get("name", "all samples"))
+        for curve in drawn
+        if len(curve.get("steps") or []) < int(curve.get("step_count") or 0)
+    ]
+    # The names are quoted because a curve called "all samples" reads as a quantifier otherwise.
+    thinned = (
+        " Thinned evenly over the follow-up: "
+        + ", ".join(f"'{name}'" for name in partial)
+        + ". Every change is in curves.csv."
+        if partial
+        else ""
+    )
     spec = _base(
         "Event-free over time",
         f"Kaplan-Meier estimate. Events over samples: {counted}.{test} The band is a 95% "
         "interval by Greenwood's variance; the ticks are observations that stopped while "
-        "still event-free.",
+        f"still event-free.{thinned}",
         values,
     )
     tooltip = [
@@ -3871,7 +3928,7 @@ def hazard_ratios(result: Mapping[str, Any], limit: int = _FOREST_ROWS) -> Figur
             "hazard_ratio": period.get("hazard_ratio"),
             "lower": period.get("lower"),
             "upper": period.get("upper"),
-            "p_value": split.get("difference_p_value", float("nan")),
+            "p_value": split.get("difference_p_value"),
             "period": True,
         }
         for period in (split.get("periods") or [])
@@ -3897,7 +3954,8 @@ def hazard_ratios(result: Mapping[str, Any], limit: int = _FOREST_ROWS) -> Figur
         [effect for effect in effects if effect.get("period")]
         + sorted(
             (effect for effect in effects if not effect.get("period")),
-            key=lambda effect: effect.get("p_value", 1.0),
+            # A term with no p-value sorts last rather than first.
+            key=lambda effect: 1.0 if effect.get("p_value") is None else float(effect["p_value"]),
         )
     )[:limit]
     values = [
@@ -3906,7 +3964,7 @@ def hazard_ratios(result: Mapping[str, Any], limit: int = _FOREST_ROWS) -> Figur
             "Hazard ratio": float(effect["hazard_ratio"]),
             "Lower": float(effect["lower"]),
             "Upper": float(effect["upper"]),
-            "p": float(effect.get("p_value", float("nan"))),
+            "p": None if effect.get("p_value") is None else float(effect["p_value"]),
             "Kind": "one stretch of the follow-up"
             if effect.get("period")
             else "covariate, adjusted for the others"
@@ -3915,8 +3973,8 @@ def hazard_ratios(result: Mapping[str, Any], limit: int = _FOREST_ROWS) -> Figur
         }
         for effect in ranked
     ]
-    low = min(float(value["Lower"]) for value in values)
-    high = max(float(value["Upper"]) for value in values)
+    low = min(float(effect["lower"]) for effect in ranked)
+    high = max(float(effect["upper"]) for effect in ranked)
     # The line of no effect belongs on the chart whatever the data does, or the reader has
     # nothing to judge the distances against.
     domain = [min(low, 1 / 1.2) * 0.95, max(high, 1.2) * 1.05]

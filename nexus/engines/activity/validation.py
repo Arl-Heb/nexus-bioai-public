@@ -5,6 +5,7 @@ from typing import Any, ClassVar
 
 import numpy as np
 from numpy.typing import NDArray
+from pydantic import BaseModel
 
 from nexus import chem
 from nexus.core.errors import InvalidInputError
@@ -28,9 +29,11 @@ from nexus.engines.activity.schemas import (
 from nexus.engines.base import EngineConfig, EngineInputs, EngineOutput
 from nexus.engines.reporting import (
     BANNER,
+    agree,
     bullets,
     dataset_section,
     escape,
+    many,
     number,
     reproducibility_section,
     table,
@@ -61,7 +64,8 @@ def _activity_values(
             missing.append(item.identifier)
     if missing:
         raise InvalidInputError(
-            f"{len(missing)} compounds have no usable value in column {column!r}, such as "
+            f"{many(len(missing), 'compound')} {agree(len(missing), 'has', 'have')} no usable "
+            f"value in column {column!r}, such as "
             f"{', '.join(missing[:5])}"
         )
     numbers = np.array(values, dtype=np.float64)
@@ -81,6 +85,7 @@ class CompoundActivityValidationEngine:
     kind: ClassVar[str] = "compound_activity_validation"
     modality: ClassVar[Modality] = Modality.COMPOUND
     config_type: ClassVar[type[EngineConfig]] = ActivityValidationConfig
+    result_type: ClassVar[type[BaseModel]] = ActivityValidationResult
 
     def run(self, config: ActivityValidationConfig, inputs: EngineInputs) -> EngineOutput:
         model = inputs.model
@@ -116,6 +121,12 @@ class CompoundActivityValidationEngine:
         )
         predicted = predict(model.estimator, features, settings)
         external = score_predictions(labels, predicted, settings)
+        if external is None:
+            # The one-class refusal above normally catches this first.
+            raise InvalidInputError(
+                "Every compound here falls on one side of the training threshold, so no auroc can "
+                "be taken on this set"
+            )
 
         groups = scaffold_groups(standardised)
         domain, similarity = self._domain(standardised, context)
@@ -167,8 +178,8 @@ class CompoundActivityValidationEngine:
             return (
                 DomainSummary(
                     threshold=threshold,
-                    median_similarity=float("nan"),
-                    lowest_similarity=float("nan"),
+                    median_similarity=None,
+                    lowest_similarity=None,
                     inside_count=0,
                     outside_count=len(compounds),
                 ),
@@ -223,15 +234,7 @@ class CompoundActivityValidationEngine:
             ),
             "## Applicability domain",
             "",
-            *bullets(
-                [
-                    f"{parsed.domain.inside_count} compounds at or above a Tanimoto similarity of "
-                    f"{parsed.domain.threshold} to a training compound, "
-                    f"{parsed.domain.outside_count} below it",
-                    f"Median similarity to the nearest training compound: "
-                    f"{number(parsed.domain.median_similarity, 3)}",
-                ]
-            ),
+            *bullets(_domain_lines(parsed.domain)),
             "## Warnings",
             "",
             *bullets(escape(warning) for warning in parsed.warnings),
@@ -253,6 +256,21 @@ def _metrics(labels: Any, predicted: Any, settings: ActivityConfig) -> dict[str,
         ),
         settings,
     )
+
+
+def _domain_lines(domain: DomainSummary) -> list[str]:
+    """Nothing to say where the model kept no structures to measure against."""
+    if domain.median_similarity is None:
+        return [
+            "Not measured: the model carries no training structures, so how far this set sits "
+            "from the chemistry it was fitted on cannot be worked out here"
+        ]
+    return [
+        f"{domain.inside_count} compounds at or above a Tanimoto similarity of "
+        f"{domain.threshold} to a training compound, {domain.outside_count} below it",
+        f"Median similarity to the nearest training compound: "
+        f"{number(domain.median_similarity, 3)}",
+    ]
 
 
 def _shared_scaffolds(groups: Sequence[str], context: Mapping[str, Any]) -> int:

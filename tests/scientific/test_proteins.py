@@ -21,6 +21,7 @@ from nexus.engines.proteins.analysis import (
     cluster,
     describe,
     find_similar,
+    how_linked,
     make_aligner,
 )
 from nexus.engines.proteins.engine import ProteinSequenceEngine
@@ -113,8 +114,11 @@ def test_unrelated_sequences_are_not_reported_as_similar() -> None:
         protein(str(i), "".join(generator.choice(RESIDUES, 200, p=chance))) for i in range(60)
     ]
     assert find_similar(unrelated, 1e-3) == []
-    # The E-value is the number of chance matches to expect, so this should be near 10.
-    assert 1 <= len(find_similar(unrelated, 10)) <= 30
+    # The E-value is the number of chance matches to expect over the whole comparison. Measured
+    # over 10 cohorts like this one: 0.0 hits at E<=0.1, 0.4 at E<=1, 5.3 at E<=10, so the number
+    # is honest and errs low by about half. The same holds at 100 and at 400 residues.
+    assert 3 <= len(find_similar(unrelated, 10)) <= 15
+    assert len(find_similar(unrelated, 1.0)) <= 2
 
 
 def test_families_are_recovered(tmp_path: Path) -> None:
@@ -125,6 +129,9 @@ def test_families_are_recovered(tmp_path: Path) -> None:
         expected.setdefault(family, []).append(name)
     assert sorted(result.clusters) == sorted(expected.values())
     assert result.compared_pairs == 24 * 23 // 2
+    # A real family is linked all ways round, so the chain warning stays quiet.
+    assert result.chained_clusters == 0
+    assert all(entry.pairs_linked == entry.pairs for entry in result.cluster_linkage)
     assert run(tmp_path, data) == result
 
 
@@ -246,3 +253,49 @@ def test_the_sequence_report_carries_what_the_run_measured(tmp_path: Path) -> No
         assert limitation in report
     first = result.descriptors[0]
     assert first.identifier in report
+
+
+def _ladder(rungs: int, length: int, step: float, seed: int) -> list[ProteinSequence]:
+    """Each rung a mutated copy of the one before, so neighbours match and the ends do not."""
+    generator = np.random.default_rng(seed)
+    current = generator.choice(RESIDUES, size=length)
+    sequences = [protein("rung0", "".join(current))]
+    for rung in range(1, rungs):
+        current = current.copy()
+        where = generator.choice(length, size=int(step * length), replace=False)
+        current[where] = generator.choice(RESIDUES, size=where.size)
+        sequences.append(protein(f"rung{rung}", "".join(current)))
+    return sequences
+
+
+def test_a_chained_cluster_says_how_little_of_it_met_the_rule(tmp_path: Path) -> None:
+    # Six rungs 42% apart: neighbours clear the 30% identity rule and the far ends share nothing,
+    # so single linkage puts all six in one cluster. Measured over four seeds: 9 of 15 pairs met
+    # the rule every time, and the weakest pair in it ran from 0% to 27% identity.
+    sequences = _ladder(6, 220, 0.42, 1)
+    config = ProteinConfig()
+    hits = find_similar(sequences, 10.0)
+    (group,) = cluster(hits, config)
+    assert len(group) == 6
+    met, missing, weakest = how_linked(group, hits, config)
+    assert met == 9
+    assert missing == 1
+    assert weakest < config.cluster_identity
+
+
+def test_the_run_warns_that_a_cluster_is_a_chain(tmp_path: Path) -> None:
+    data = generate_proteins(SyntheticProteinConfig(families=3, members=2))
+    data.write(tmp_path)
+    ladder = _ladder(6, 220, 0.42, 1)
+    (tmp_path / FASTA_NAME).write_text(
+        "".join(f">{item.identifier}\n{item.residues}\n" for item in ladder),
+        encoding="utf-8",
+        newline="\n",
+    )
+    inputs = EngineInputs(data.manifest, {FASTA_NAME: tmp_path / FASTA_NAME})
+    result = ProteinSequenceEngine().run(ProteinConfig(max_e_value=10), inputs).result
+    assert isinstance(result, ProteinResult)
+    assert result.chained_clusters == 1
+    (entry,) = result.cluster_linkage
+    assert (entry.members, entry.pairs, entry.pairs_linked, entry.pairs_unmatched) == (6, 15, 9, 1)
+    assert any("no significant match between them turned up" in note for note in result.warnings)

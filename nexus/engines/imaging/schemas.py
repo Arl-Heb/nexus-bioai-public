@@ -240,7 +240,11 @@ class ImageReport(BaseModel):
         default_factory=list, description="Mean object intensity in each channel, in channel order"
     )
     focus: float
-    signal_to_noise: float
+    signal_to_noise: float | None = Field(
+        default=None,
+        description="Object mean minus background mean, over the background spread. Missing where "
+        "the plane holds no foreground or no background, or the background has no spread at all",
+    )
     saturated_fraction: float
     exposure_ms: float | None = Field(
         default=None, description="How long the detector collected light, where it was stated"
@@ -255,8 +259,17 @@ class MeasureComparison(BaseModel):
     first_mean: float
     second_mean: float
     difference: float
-    p_value: float
-    q_value: float
+    p_value: float | None = Field(
+        default=None,
+        description="Welch's test on this measure across the two groups. Missing where the test "
+        "could not be run: neither group varied at all, or too few images carried the measure",
+    )
+    q_value: float | None = Field(
+        default=None, description="The p-value after false discovery control, where there was one"
+    )
+    images_compared: int = Field(
+        default=0, description="Images that carried this measure, over both groups"
+    )
 
 
 class GrowthOverFrames(BaseModel):
@@ -354,8 +367,13 @@ class ImagingResult(BaseModel):
     channels: list[ChannelReport] = Field(
         default_factory=list, description="Each channel over the whole set"
     )
-    object_count: int
-    reported_objects: int
+    object_count: int = Field(description="Objects segmented over the whole set")
+    reported_objects: int = Field(
+        description=(
+            "Objects carried in the result. Past the cap they are taken evenly across the whole "
+            "set, so every image keeps a share, and figures drawn from them are of a sample"
+        )
+    )
     tracked_images: int = Field(
         default=0, description="Images whose frames were followed from one to the next"
     )
@@ -399,7 +417,13 @@ class ImagingResult(BaseModel):
         ),
     )
     images: list[ImageReport]
-    objects: list[ObjectMeasurement]
+    objects: list[ObjectMeasurement] = Field(
+        description=(
+            "One row per object, up to a cap, thinned evenly across the set past it. "
+            "`object_count` says how many there were; the per-image measures were taken on all "
+            "of them."
+        )
+    )
     comparisons: list[MeasureComparison]
     first_group_images: int = 0
     second_group_images: int = 0

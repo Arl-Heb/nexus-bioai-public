@@ -222,7 +222,7 @@ def test_a_sample_the_table_holds_no_value_for_is_left_out() -> None:
     assert '"GSM9000002"' not in result.matrix
     assert result.matrix.splitlines()[1].split("\t") == ['"PROBE_1"', "7.1", "4.2", "4.4"]
     assert result.manifest.study.sample_count == 3
-    assert "1 samples named in the header were left out" in result.manifest.description
+    assert "1 sample named in the header was left out" in result.manifest.description
 
 
 def test_a_table_that_is_empty_for_every_sample_is_refused() -> None:

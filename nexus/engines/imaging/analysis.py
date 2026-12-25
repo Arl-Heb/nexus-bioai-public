@@ -23,7 +23,7 @@ class Quality:
     intensity_spread: float
     focus: float
     saturated_fraction: float
-    signal_to_noise: float
+    signal_to_noise: float | None
 
 
 def focus_score(plane: NDArray[np.float64]) -> float:
@@ -31,15 +31,27 @@ def focus_score(plane: NDArray[np.float64]) -> float:
     return float(np.var(laplace(plane)))
 
 
-def signal_to_noise(plane: NDArray[np.float64], foreground: NDArray[np.bool_]) -> float:
-    """(object mean - background mean) / background SD."""
+def signal_to_noise(plane: NDArray[np.float64], foreground: NDArray[np.bool_]) -> float | None:
+    """(object mean - background mean) / background SD, or nothing where there is no such ratio.
+
+    A plane with no foreground or no background has no signal to compare, and a background with no
+    spread at all has nothing to divide by. Through a registered dataset neither can happen — the
+    loader refuses an image whose pixels are all one value, and a segmentation always leaves some
+    of both on an image that is not — but `measure-large-image` reads a file straight off disk, so
+    the cases are reachable there. None, not nan: a nan does not survive being stored.
+    """
     background = ~foreground
     if not foreground.any() or not background.any():
-        return float("nan")
-    spread = float(plane[background].std())
-    if spread == 0.0:
-        return float("inf")
-    return float((plane[foreground].mean() - plane[background].mean()) / spread)
+        return None
+    values = plane[background]
+    spread = float(values.std())
+    average = float(values.mean())
+    # An even background does not come out at exactly zero spread: the standard deviation of
+    # identical floats lands around 5e-17, which divided into a real difference gave 1e16 and
+    # passed an `== 0.0` guard straight through. The machine's own epsilon is the yardstick.
+    if spread <= np.finfo(np.float64).eps * max(1.0, abs(average)):
+        return None
+    return float((plane[foreground].mean() - average) / spread)
 
 
 def measure_quality(plane: NDArray[np.float64], foreground: NDArray[np.bool_]) -> Quality:

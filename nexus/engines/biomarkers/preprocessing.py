@@ -75,6 +75,11 @@ def prepare(
         raise InvalidInputError(f"The label column {label_column!r} is not in the metadata")
     if label_column in (columns.subject_id, columns.batch):
         raise InvalidInputError("The label column cannot also be the subject or batch column")
+    if positive_class == negative_class:
+        raise InvalidInputError(
+            f"The positive and negative class are both {positive_class!r}, so the contrast has "
+            "only one side"
+        )
     label_text = data.metadata[label_column]
     for name in (positive_class, negative_class):
         if not (label_text == name).any():

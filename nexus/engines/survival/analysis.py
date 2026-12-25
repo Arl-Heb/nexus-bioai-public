@@ -419,8 +419,9 @@ class ProportionalHazards:
     """Correlation between the scaled residual and the transformed time, per term."""
     statistic: Floats
     p_value: Floats
-    global_statistic: float
-    global_p_value: float
+    global_statistic: float | None
+    """Missing where there were no terms to test."""
+    global_p_value: float | None
     degrees: int
     transform: str
     events: int
@@ -480,8 +481,8 @@ def proportional_hazards(
             correlation=empty,
             statistic=empty,
             p_value=empty,
-            global_statistic=float("nan"),
-            global_p_value=float("nan"),
+            global_statistic=None,
+            global_p_value=None,
             degrees=terms,
             transform=transform,
             events=count,

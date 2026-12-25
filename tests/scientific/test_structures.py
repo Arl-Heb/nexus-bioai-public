@@ -194,6 +194,22 @@ def run(data: SyntheticStructures, directory: Path, **changes: object) -> Struct
     return result
 
 
+def test_a_deviation_limit_that_decides_nothing_says_so(tmp_path: Path) -> None:
+    """max_rmsd only decides the fold where residues are paired by sequence.
+
+    Paired by shape, which is the default, the TM-score decides it, so the setting moves no
+    answer at all. A run that was given one now says that rather than leaving the reader to
+    find out by changing it and seeing nothing happen.
+    """
+    data = generate_structures(SyntheticStructureConfig(families=3, members=2, seed=2))
+    said = [item for item in run(data, tmp_path, max_rmsd=1.0).warnings if "max_rmsd" in item]
+    assert len(said) == 1
+    assert "decided nothing" in said[0]
+    quiet = run(data, tmp_path, max_rmsd=1.0, pairing="sequence").warnings
+    assert not [item for item in quiet if "max_rmsd" in item]
+    assert not [item for item in run(data, tmp_path).warnings if "max_rmsd" in item]
+
+
 def test_the_engine_recovers_the_known_folds(tmp_path: Path) -> None:
     """With residues paired by sequence, the families are exactly the clusters."""
     data = generate_structures(SyntheticStructureConfig(families=3, members=3, seed=2))
@@ -212,6 +228,9 @@ def test_the_engine_recovers_the_known_folds(tmp_path: Path) -> None:
     ]
     assert within
     assert max(within) < 3, "members of one family differ only by noise and a rigid motion"
+    # A recovered family is called the same fold all ways round, so the chain warning stays quiet.
+    assert result.chained_clusters == 0
+    assert all(entry.pairs_linked == entry.pairs for entry in result.cluster_linkage)
 
 
 def test_copies_of_one_fold_superpose_to_the_noise_level(tmp_path: Path) -> None:
@@ -828,3 +847,39 @@ def test_a_run_says_when_a_sheet_is_held_between_two_chains(tmp_path: Path) -> N
         for warning in result.warnings
         if "pair with no other strand of their own structure" in warning
     )
+
+
+def test_a_fold_cluster_says_how_much_of_it_was_called_the_same_fold(tmp_path: Path) -> None:
+    # Five planted families of three, paired by shape. Measured over four seeds: the engine joins
+    # chains from several families into one cluster at every seed, and at seed 0 all fifteen end up
+    # together with only 49 of their 105 pairs called the same fold. That is partly the generator,
+    # whose unrelated folds are more alike than real ones (decision 257), but a reader cannot tell
+    # a family from a chain unless the run says so.
+    data = generate_structures(SyntheticStructureConfig(families=5, members=3, seed=0, segments=4))
+    result = run(data, tmp_path)
+    assert result.chained_clusters == 1
+    (loosest,) = [entry for entry in result.cluster_linkage if entry.members > 1]
+    assert (loosest.members, loosest.pairs, loosest.pairs_linked) == (15, 105, 49)
+    assert any("not called the same fold" in note for note in result.warnings)
+
+
+def test_families_built_to_their_own_plan_are_told_apart(tmp_path: Path) -> None:
+    """`vary_shapes` is what makes this generator a usable null for fold identity.
+
+    Measured over six seeds at each of three sizes, four families of two members, residues paired
+    by shape. Unrelated pairs at or above the 0.5 threshold, built to one plan against built to
+    their own: 47 of 168 compared pairs against 4 at four elements, 27 against 0 at seven, 14
+    against 0 at ten. Planted families are untouched: 24 of 24 called at every size either way,
+    median TM-score 0.905 to 0.973.
+    """
+    data = generate_structures(
+        SyntheticStructureConfig(families=4, members=2, segments=7, seed=3, vary_shapes=True)
+    )
+    result = run(data, tmp_path)
+    families = dict(data.folds)
+    for pair in result.pairs:
+        related = families[pair.first.split(":")[0]] == families[pair.second.split(":")[0]]
+        if pair.same_fold:
+            assert related, f"{pair.first} and {pair.second} are different folds"
+    called = {frozenset((pair.first, pair.second)) for pair in result.pairs if pair.same_fold}
+    assert len(called) == 4, "each family of two should still be called the same fold"

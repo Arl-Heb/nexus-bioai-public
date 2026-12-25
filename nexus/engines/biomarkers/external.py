@@ -6,6 +6,7 @@ from typing import Any, ClassVar
 
 import numpy as np
 import numpy.typing as npt
+from pydantic import BaseModel
 
 from nexus.core.errors import InvalidInputError
 from nexus.datasets.expression import load_expression
@@ -86,6 +87,7 @@ class ExternalValidationEngine:
     kind: ClassVar[str] = "biomarker_external_validation"
     modality: ClassVar[Modality] = Modality.TRANSCRIPTOMICS
     config_type: ClassVar[type[EngineConfig]] = ExternalValidationConfig
+    result_type: ClassVar[type[BaseModel]] = ExternalValidationResult
 
     def run(self, config: ExternalValidationConfig, inputs: EngineInputs) -> EngineOutput:
         manifest, model = inputs.manifest, inputs.model
@@ -119,6 +121,20 @@ class ExternalValidationEngine:
         label_column = config.label_column or context["label_column"]
         positive = config.positive_class or context["positive_class"]
         negative = config.negative_class or context["negative_class"]
+        if positive == negative:
+            # Naming one side only, with the name the model uses for the other, used to leave
+            # every sample on one side and die inside the metrics.
+            both = config.positive_class is not None and config.negative_class is not None
+            raise InvalidInputError(
+                f"The positive and negative class both read as {positive!r}, because "
+                + (
+                    "both were given that value"
+                    if both
+                    else "one was given here and the other taken from the model, which calls it "
+                    "the same"
+                )
+                + ". Name both classes for this cohort, or neither, so the contrast has two sides."
+            )
         reading: list[str] = []
         data = prepare(
             load_expression(manifest, inputs.files, reading),

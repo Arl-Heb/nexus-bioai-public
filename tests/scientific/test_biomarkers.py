@@ -70,6 +70,14 @@ def analysis_data(dataset: SyntheticDataset) -> AnalysisData:
     return prepare(values, COLUMNS, ValueScale.COUNTS, "condition", "case", "control")
 
 
+def test_preparing_a_contrast_with_one_class_named_twice_is_refused() -> None:
+    """The backstop under the engines, which each refuse this earlier in their own words."""
+    dataset = generate(SyntheticConfig(subjects=20, features=20, informative_features=0))
+    values = ExpressionData(dataset.counts.astype(float), dataset.metadata)
+    with pytest.raises(InvalidInputError, match="only one side"):
+        prepare(values, COLUMNS, ValueScale.COUNTS, "condition", "case", "case")
+
+
 def config(**changes: Any) -> BiomarkerConfig:
     defaults = {"label_column": "condition", "positive_class": "case",
                 "negative_class": "control", "models": ["logistic_regression"],
@@ -285,6 +293,29 @@ def test_quality_report_flags_planted_problems() -> None:
     assert expected <= codes
     assert report.batch_label_association == pytest.approx(1)
     assert report.duplicate_profile_samples == list(counts.index[:2])
+
+
+def test_the_outlier_flag_is_quiet_on_cohorts_where_nothing_is_odd() -> None:
+    """The rule is published (modified z-score over 3.5) but had never been run against a cohort
+    with nothing planted. Measured over 12 cohorts a row: 0 of 240 samples flagged at 20 samples,
+    0 of 720 at 60, 3 of 2,400 at 200. A sample shifted by half a log2 unit is found in 10 of 12,
+    by a whole unit in 12 of 12.
+    """
+    flagged = 0
+    found = 0
+    for seed in range(1, 7):
+        data = analysis_data(
+            generate(
+                SyntheticConfig(subjects=60, features=500, informative_features=0, cohort_seed=seed)
+            )
+        )
+        medians = data.log2.median(axis=1)
+        flagged += int(robust_outliers(medians).sum())
+        shifted = data.log2.copy()
+        shifted.iloc[0] = shifted.iloc[0] + 1.0
+        found += int(bool(robust_outliers(shifted.median(axis=1)).iloc[0]))
+    assert flagged == 0
+    assert found == 6
 
 
 def test_outliers_and_association_helpers() -> None:
@@ -524,6 +555,20 @@ def validated(
     result = ExternalValidationEngine().run(settings, inputs).result
     assert isinstance(result, ExternalValidationResult)
     return result
+
+
+@pytest.mark.parametrize("changes", [{"positive_class": "control"}, {"negative_class": "case"}])
+def test_naming_one_class_as_the_other_is_refused(
+    strong: SyntheticDataset, engine_inputs: InputsFactory, changes: dict[str, Any]
+) -> None:
+    """Half the contrast given, half taken from the model, both reading the same.
+
+    This used to put every sample on one side and die with a ZeroDivisionError inside the
+    metrics, where nothing said what the caller had done.
+    """
+    external = generate(SyntheticConfig(dataset_id="external", cohort_seed=2, features=300))
+    with pytest.raises(InvalidInputError, match="both read as"):
+        validated(strong, external, engine_inputs, **changes)
 
 
 def sharing_subjects(training: SyntheticDataset, external: SyntheticDataset) -> SyntheticDataset:
@@ -1279,3 +1324,18 @@ def test_the_independent_set_report_says_what_the_cohort_shares(
     assert "external" in report
     for warning in result.warnings:
         assert warning in report
+
+
+def test_no_permutation_importance_from_a_handful_of_held_out_samples(
+    engine_inputs: InputsFactory,
+) -> None:
+    # The smallest cohort the generator will make. Two samples are held out, one of each class,
+    # and the old code reported a drop of exactly 0.000 with a spread of 0.000 for every feature,
+    # which reads as "this feature does not matter" rather than "nothing could be measured".
+    small = generate(SyntheticConfig(subjects=8, features=10, informative_features=2))
+    result = discover(engine_inputs(small), cv_folds=2)
+    primary = next(model for model in result.models if model.name == result.primary_model)
+    assert primary.held_out.sample_count == 2
+    assert [feature.permutation_importance for feature in primary.features] == [None] * 10
+    assert [feature.permutation_sd for feature in primary.features] == [None] * 10
+    assert all(candidate.permutation_importance is None for candidate in result.candidates)

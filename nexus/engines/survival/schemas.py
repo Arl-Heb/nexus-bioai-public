@@ -320,11 +320,15 @@ class GroupCurve(BaseModel):
     )
     steps: list[CurveStep] = Field(
         description=(
-            "The estimate at each time it changes, up to a cap. Where the cap cut the list, "
-            "`step_count` is larger than its length and the drawn curve stops early."
+            "The estimate at each time it changes, up to a cap. Past the cap the changes are "
+            "thinned evenly over the follow-up, keeping the first and the last, so the curve "
+            "keeps its shape and loses detail; `step_count` says how many there were and "
+            "curves.csv holds every one of them."
         )
     )
-    step_count: int = Field(default=0, description="Times the estimate changes, before the cap")
+    step_count: int = Field(
+        default=0, description="Times the estimate changes, before the thinning cap"
+    )
     censored: list[CensoredMark] = Field(
         default_factory=list,
         description=(
@@ -350,8 +354,14 @@ class HazardEffect(BaseModel):
     )
     lower: float | None = None
     upper: float | None = None
-    statistic: float
-    p_value: float
+    statistic: float | None = Field(
+        default=None,
+        description="Coefficient over its standard error. Missing where the error came out at "
+        "zero, which is the same case that leaves the interval missing",
+    )
+    p_value: float | None = Field(
+        default=None, description="Missing for the same reason the statistic can be"
+    )
     q_value: float | None = Field(
         default=None, description="Controlled over the screen together, where there was one"
     )
@@ -410,8 +420,12 @@ class AssumptionCheck(BaseModel):
     transform: str
     events: int
     terms: list[AssumptionTerm]
-    global_statistic: float
-    global_p_value: float
+    global_statistic: float | None = Field(
+        default=None, description="Missing where there were no terms to test"
+    )
+    global_p_value: float | None = Field(
+        default=None, description="Missing where there were no terms to test"
+    )
     degrees: int
 
 

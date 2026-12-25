@@ -28,8 +28,10 @@ from nexus.core.compute import inspect_compute
 from nexus.core.config import Settings, get_settings
 from nexus.core.database import create_database_engine, create_session_factory
 from nexus.core.errors import InvalidInputError, NexusError
+from nexus.core.integrity import audit_results, audit_storage
 from nexus.core.logging import configure_logging
 from nexus.core.storage import LocalObjectStore
+from nexus.core.text import agree
 from nexus.datasets.images import load_images
 from nexus.datasets.manifest import DatasetManifest, ValueScale
 from nexus.datasets.references import import_references, summarise
@@ -78,6 +80,44 @@ from nexus.projects.service import create_project
 
 def _doctor(settings: Settings, _: argparse.Namespace) -> None:
     print(inspect_compute(settings.enable_gpu).model_dump_json(indent=2))
+
+
+def _check_storage(settings: Settings, arguments: argparse.Namespace) -> None:
+    engine = create_database_engine(settings)
+    store = LocalObjectStore(settings.object_storage_path)
+    try:
+        with create_session_factory(engine)() as session:
+            audit = audit_storage(session, store, read_checksums=not arguments.quick)
+            results = audit_results(session)
+    finally:
+        engine.dispose()
+    how = "present and intact" if audit.checksums_read else "present"
+    print(f"{audit.objects} stored objects named by {audit.records} records, checked {how}")
+    for item in audit.broken:
+        named = "" if item.named_by == 1 else f", named by {item.named_by} records"
+        print(f"  {item.problem}: {item.kind} {item.name} of {item.owner}{named}")
+        print(f"    key {item.key}")
+    print(
+        f"{results.results} stored results read back through the schema their engine declares, "
+        f"{len(results.unreadable)} no longer {agree(len(results.unreadable), 'fits', 'fit')}"
+    )
+    for unreadable in results.unreadable:
+        print(f"  {unreadable.kind} run {unreadable.run} of {unreadable.written}")
+        print(f"    {unreadable.problem}")
+    if results.unreadable:
+        print(
+            "  A result stored before a field existed cannot be read by today's code. The report "
+            "written at the time is stored beside it, and its provenance names the code version."
+        )
+    for kind in results.unknown_kinds:
+        print(f"  no engine answers for the stored kind {kind!r}")
+    if audit.sound:
+        print("Nothing is missing.")
+        return
+    raise NexusError(
+        f"{audit.missing} missing and {audit.corrupt} with the wrong content. A run keeps its "
+        "result and its figures when its report is gone, so this is the only place it shows."
+    )
 
 
 def _worker(settings: Settings, arguments: argparse.Namespace) -> None:
@@ -313,8 +353,12 @@ def _measure_large_image(_: Settings, arguments: argparse.Namespace) -> None:
     print(
         f"  threshold {measurement.threshold:.6f} (Otsu, over every pixel of the image), "
         f"mean intensity {quality.mean_intensity:.4f}, focus {quality.focus:.3e}, "
-        f"signal to noise {quality.signal_to_noise:.2f}, "
-        f"saturated {quality.saturated_fraction * 100:.3f}%"
+        + (
+            f"signal to noise {quality.signal_to_noise:.2f}, "
+            if quality.signal_to_noise is not None
+            else "signal to noise not measurable here, "
+        )
+        + f"saturated {quality.saturated_fraction * 100:.3f}%"
     )
     print(f"  {measurement.objects_found} objects found")
     if measurement.objects_measured_after_growing:
@@ -441,6 +485,7 @@ def _synth_structures(_: Settings, arguments: argparse.Namespace) -> None:
         families=arguments.families,
         members=arguments.members,
         permuted_members=arguments.permuted_members,
+        vary_shapes=arguments.vary_shapes,
     )
     structures = generate_structures(config)
     structures.write(arguments.output)
@@ -803,6 +848,16 @@ def _parser() -> argparse.ArgumentParser:
     doctor = command("doctor", "show the CPU, memory and GPU that were found")
     doctor.set_defaults(handler=_doctor)
 
+    check = command(
+        "check-storage", "check every stored report, table, model and dataset file is still there"
+    )
+    check.add_argument(
+        "--quick",
+        action="store_true",
+        help="only check each object is present, without reading it to confirm its content",
+    )
+    check.set_defaults(handler=_check_storage)
+
     worker = command("worker", "execute queued analysis runs")
     worker.add_argument("--until-idle", action="store_true", help="exit when the queue is empty")
     worker.set_defaults(handler=_worker)
@@ -847,6 +902,12 @@ def _parser() -> argparse.ArgumentParser:
         type=int,
         default=0,
         help="extra members per family whose chain visits the same fold in another order",
+    )
+    structures.add_argument(
+        "--vary-shapes",
+        action="store_true",
+        help="give each family its own number of elements, element length and packing, so two "
+        "families are unrelated folds rather than two arrangements of the same parts",
     )
     structures.set_defaults(handler=_synth_structures)
 

@@ -81,14 +81,19 @@ class LocalObjectStore:
         with self.staging_directory() as directory:
             return self.promote(self.stage(BytesIO(content), directory))
 
-    def verified_path(self, key: str) -> Path:
-        """Checks the content is still intact first."""
+    def existing_path(self, key: str) -> Path:
+        """Checks the object is there, without reading it. `verified_path` reads it as well."""
         match = _KEY.fullmatch(key)
         if match is None or not match[2].startswith(match[1]):
             raise StorageError("Malformed storage key")
         path = self._root / key
         if not path.is_file():
             raise StorageError(f"Stored object {match[2]} is missing")
-        if sha256_of(path) != match[2]:
-            raise StorageError(f"Stored object {match[2]} failed its checksum")
+        return path
+
+    def verified_path(self, key: str) -> Path:
+        """Checks the content is still intact first."""
+        path = self.existing_path(key)
+        if sha256_of(path) != path.name:
+            raise StorageError(f"Stored object {path.name} failed its checksum")
         return path

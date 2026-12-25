@@ -4,6 +4,7 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 from nexus.engines.base import EngineConfig
+from nexus.engines.clustering import ClusterLinkage
 from nexus.engines.ordination import SimilarityMap
 
 
@@ -101,7 +102,25 @@ class SimilarityHit(BaseModel):
     alignment_columns: int
     raw_score: float
     bit_score: float
-    e_value: float = Field(description="Expected chance matches over all compared pairs")
+    e_value: float = Field(
+        description=(
+            "Expected chance matches over all compared pairs, by Karlin-Altschul with BLAST's "
+            "parameters for this matrix. Measured against sequences of the same composition and "
+            "no shared ancestry it errs low by about half, so it is a bound rather than a rate"
+        )
+    )
+
+
+class SequenceClusterLinkage(ClusterLinkage):
+    pairs_unmatched: int = Field(
+        description=(
+            "Pairs whose own comparison was not significant. Above zero the group is held "
+            "together by a path through other members, not by mutual similarity"
+        )
+    )
+    weakest_identity: float = Field(
+        description="Lowest identity between any two members; zero where there was no match"
+    )
 
 
 class ProteinResult(BaseModel):
@@ -110,6 +129,17 @@ class ProteinResult(BaseModel):
     compared_pairs: int
     hits: list[SimilarityHit]
     clusters: list[list[str]] = Field(description="Groups of two or more linked sequences")
+    cluster_linkage: list[SequenceClusterLinkage] = Field(
+        default_factory=list,
+        description="One entry per cluster, in the same order, saying how much of it met the rule",
+    )
+    chained_clusters: int = Field(
+        default=0,
+        description=(
+            "Clusters holding at least one pair of members with no significant match between "
+            "them, so single linkage reached them through somebody else"
+        ),
+    )
     similarity_map: SimilarityMap | None = Field(
         default=None,
         description=(

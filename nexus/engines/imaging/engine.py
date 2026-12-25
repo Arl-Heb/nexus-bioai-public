@@ -1,14 +1,17 @@
 """The imaging engine."""
 
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, ClassVar
 
 import numpy as np
 from numpy.typing import NDArray
+from pydantic import BaseModel
 from scipy import stats
 
 from nexus.core.errors import InvalidInputError
+from nexus.core.text import no_such_column
 from nexus.datasets.images import (
     EXPOSURE_COLUMN,
     GAIN_COLUMN,
@@ -55,6 +58,7 @@ from nexus.engines.imaging.tracking import (
 )
 from nexus.engines.reporting import (
     BANNER,
+    agree,
     bullets,
     dataset_section,
     escape,
@@ -128,10 +132,25 @@ class _Seen:
     gain: float | None = None
 
 
-def _value(report: ImageReport, measure: str) -> float:
+def _thinned_objects(measurements: Sequence[ObjectMeasurement]) -> list[ObjectMeasurement]:
+    """At most `_REPORTED_OBJECTS` of them, taken evenly across the whole set.
+
+    The objects arrive image by image, so keeping the first few thousand kept the first few
+    images, which in a grouped study can be one group's images alone. An even step over the list
+    gives every image a share of the places in proportion to its objects.
+    """
+    if len(measurements) <= _REPORTED_OBJECTS:
+        return list(measurements)
+    step = -(-len(measurements) // _REPORTED_OBJECTS)
+    return list(measurements[::step])
+
+
+def _value(report: ImageReport, measure: str) -> float | None:
+    """None where this image does not carry the measure, such as a ratio that could not be taken."""
     if measure.startswith(_CHANNEL_MEASURE):
         return report.channel_means[int(measure.removeprefix(_CHANNEL_MEASURE))]
-    return float(getattr(report, measure))
+    value = getattr(report, measure)
+    return None if value is None else float(value)
 
 
 def _lineage_lines(parsed: ImagingResult) -> list[str]:
@@ -150,7 +169,8 @@ def _lineage_lines(parsed: ImagingResult) -> list[str]:
         "",
     ] + (
         [
-            f"{parsed.came_back_seen} tracks ran into another object and came out of it again "
+            f"{many(parsed.came_back_seen, 'track')} ran into another object and came out of it "
+            "again "
             "at the area they went in with, which is two objects touching rather than one "
             "dividing, and they are carried on as the same track rather than counted as "
             "divisions. On generated series that turned 13 false divisions in 15 touches into "
@@ -202,8 +222,9 @@ def _track_lines(parsed: ImagingResult) -> list[str]:
     return [
         "## Movement between frames",
         "",
-        f"{parsed.track_count} objects were followed through the frames of "
-        f"{parsed.tracked_images} time series, of which the "
+        f"{many(parsed.track_count, 'object')} "
+        f"{agree(parsed.track_count, 'was', 'were')} followed through the frames of "
+        f"{many(parsed.tracked_images, 'time series', 'time series')}, of which the "
         f"{min(len(parsed.tracks), parsed.track_count)} longest are listed. A link between two "
         f"frames was allowed up to {parsed.maximum_step_px:g} pixels. The median object moved "
         f"{float(np.median(steps)):.2f} pixels between frames, and the median track has a "
@@ -281,9 +302,19 @@ def _compare(reports: Sequence[ImageReport], first: str, second: str) -> list[Me
     right = [report for report in reports if report.group == second]
     rows, p_values = [], []
     for measure in _measures([*left, *right]):
-        one = np.asarray([_value(report, measure) for report in left], dtype=float)
-        two = np.asarray([_value(report, measure) for report in right], dtype=float)
-        if one.std(ddof=1) == 0.0 and two.std(ddof=1) == 0.0:
+        # An image that does not carry the measure is left out of both sides rather than counted
+        # as a zero, and a side with nothing left to compare takes the measure out of the test.
+        one = np.asarray(
+            [value for value in (_value(report, measure) for report in left) if value is not None],
+            dtype=float,
+        )
+        two = np.asarray(
+            [value for value in (_value(report, measure) for report in right) if value is not None],
+            dtype=float,
+        )
+        if len(one) < 2 or len(two) < 2:
+            p_value = float("nan")
+        elif one.std(ddof=1) == 0.0 and two.std(ddof=1) == 0.0:
             # Welch's t is undefined when neither group varies at all. Reporting p = 0 would
             # claim certainty the test cannot give, so the comparison is left out.
             p_value = float("nan")
@@ -293,11 +324,12 @@ def _compare(reports: Sequence[ImageReport], first: str, second: str) -> list[Me
         rows.append(
             MeasureComparison(
                 measure=measure,
-                first_mean=float(one.mean()),
-                second_mean=float(two.mean()),
-                difference=float(one.mean() - two.mean()),
-                p_value=p_value,
-                q_value=float("nan"),
+                first_mean=float(one.mean()) if len(one) else 0.0,
+                second_mean=float(two.mean()) if len(two) else 0.0,
+                difference=float(one.mean() - two.mean()) if len(one) and len(two) else 0.0,
+                p_value=None if math.isnan(p_value) else p_value,
+                q_value=None,
+                images_compared=len(one) + len(two),
             )
         )
     usable = np.isfinite(p_values)
@@ -305,7 +337,7 @@ def _compare(reports: Sequence[ImageReport], first: str, second: str) -> list[Me
     if usable.any():
         adjusted[usable] = stats.false_discovery_control(np.asarray(p_values)[usable])
     return [
-        row.model_copy(update={"q_value": float(value)})
+        row.model_copy(update={"q_value": None if math.isnan(value) else float(value)})
         for row, value in zip(rows, adjusted, strict=True)
     ]
 
@@ -314,6 +346,7 @@ class ImagingEngine:
     kind: ClassVar[str] = "image_morphometry"
     modality: ClassVar[Modality] = Modality.IMAGING
     config_type: ClassVar[type[EngineConfig]] = ImagingConfig
+    result_type: ClassVar[type[BaseModel]] = ImagingResult
 
     @staticmethod
     def _segmentation_plane(config: ImagingConfig, image: SampleImage) -> NDArray[np.float64]:
@@ -856,7 +889,7 @@ class ImagingEngine:
                 "large share means the bleed matrix claims more bleed-through than the images "
                 "hold."
             )
-        undefined = [item.measure for item in comparisons if not np.isfinite(item.p_value)]
+        undefined = [item.measure for item in comparisons if item.p_value is None]
         if undefined:
             warnings.append(
                 "Neither group varies at all in "
@@ -901,12 +934,13 @@ class ImagingEngine:
         if stacked:
             depths = sorted({item.planes for item in stacked})
             warnings.append(
-                f"{len(stacked)} images held {channel_count} channels of "
+                f"{many(len(stacked), 'image')} held {many(channel_count, 'channel')} of "
                 f"{', '.join(str(d) for d in depths)} depths each, and each channel was "
                 f"flattened over its depths by the {projection.value} projection named in the "
                 "manifest. Every measurement describes that projection, not any single depth."
                 if imaging.depths_per_channel is not None
-                else f"{len(stacked)} images were stacks of "
+                else f"{many(len(stacked), 'image')} "
+                f"{agree(len(stacked), 'was a stack', 'were stacks')} of "
                 f"{', '.join(str(d) for d in depths)} planes, reduced to one plane by the "
                 f"{projection.value} projection named in the manifest. Every measurement "
                 "describes that projection, not any single plane."
@@ -934,7 +968,9 @@ class ImagingEngine:
                 )
             if config.follow_divisions and (divisions or joins):
                 warnings.append(
-                    f"{divisions} tracks were read as beginning where an object divided and "
+                    f"{many(divisions, 'track')} "
+                    f"{agree(divisions, 'was', 'were')} read as beginning where an object "
+                    "divided and "
                     f"{joins} as ending where two became one. On generated series every planted "
                     "division came back and about one call in seven was something else, usually "
                     "an object lost for a frame and found beside a neighbour. Look at the pair "
@@ -942,7 +978,8 @@ class ImagingEngine:
                 )
             if came_back:
                 warnings.append(
-                    f"{came_back} tracks ran into another object and came out of it again at "
+                    f"{many(came_back, 'track')} ran into another object and came out of it "
+                    "again at "
                     "the area they went in with, so they are carried on as the same track "
                     "rather than counted as a division. Their steps across the frames they "
                     "were out of sight for cover more than one frame, and a track that went in "
@@ -1062,7 +1099,7 @@ class ImagingEngine:
                 segmentation_channel=config.segmentation_channel,
                 channels=channels,
                 object_count=total,
-                reported_objects=min(total, _REPORTED_OBJECTS),
+                reported_objects=len(_thinned_objects(measurements)),
                 tracked_images=tracked_images,
                 track_count=track_total,
                 divisions_seen=divisions,
@@ -1078,7 +1115,7 @@ class ImagingEngine:
                 growth=growth,
                 excluded_border_objects=config.exclude_border_objects,
                 images=reports,
-                objects=measurements[:_REPORTED_OBJECTS],
+                objects=_thinned_objects(measurements),
                 comparisons=comparisons,
                 first_group_images=sum(
                     1 for report in reports if report.group == config.first_group
@@ -1123,7 +1160,8 @@ class ImagingEngine:
             )
         missing = [image.name for image in images if config.group_column not in image.metadata]
         if missing:
-            raise InvalidInputError(f"The metadata has no column {config.group_column!r}")
+            columns = {key for image in images for key in image.metadata}
+            raise InvalidInputError(no_such_column(config.group_column, columns))
         groups = {image.name: str(image.metadata[config.group_column]) for image in images}
         if not counted:
             return groups
@@ -1143,7 +1181,9 @@ class ImagingEngine:
         provenance: Mapping[str, Any],
     ) -> str:
         parsed = ImagingResult.model_validate(result)
-        significant = [item for item in parsed.comparisons if item.q_value < 0.05]
+        significant = [
+            item for item in parsed.comparisons if item.q_value is not None and item.q_value < 0.05
+        ]
         in_microns = parsed.scaled_images == parsed.image_count and parsed.image_count > 0
         area_heading = "Mean area (um2)" if in_microns else "Mean area (px)"
         lines = [
@@ -1160,7 +1200,13 @@ class ImagingEngine:
             *bullets(
                 [
                     f"{parsed.image_count} images, {parsed.object_count} objects segmented",
-                    f"{parsed.reported_objects} objects listed in the run's results",
+                    f"{parsed.reported_objects} objects listed in the run's results"
+                    + (
+                        ", taken evenly across the set; the per-image measures were taken on "
+                        "every object"
+                        if parsed.reported_objects < parsed.object_count
+                        else ""
+                    ),
                     f"A pixel size is known for {parsed.scaled_images} of {parsed.image_count} "
                     "images"
                     + (
@@ -1207,7 +1253,9 @@ class ImagingEngine:
                                 if len(parsed.illumination_unevenness) > 1
                                 else ""
                             ),
-                            f"{parsed.illumination_clipped_pixels} pixels were pushed above the "
+                            f"{many(parsed.illumination_clipped_pixels, 'pixel')} "
+                            f"{agree(parsed.illumination_clipped_pixels, 'was', 'were')} "
+                            "pushed above the "
                             "top of the range by the division and held there"
                             if parsed.illumination_clipped_pixels
                             else "No pixel was pushed above the top of the range",
@@ -1291,7 +1339,11 @@ class ImagingEngine:
                         ]
                         # Sorted, because the sentence above says how many passed and an
                         # unsorted table leaves the reader to work out which ones they were.
-                        for item in sorted(parsed.comparisons, key=lambda row: row.q_value)
+                        # A measure with no q-value could not be tested, so it sorts last.
+                        for item in sorted(
+                            parsed.comparisons,
+                            key=lambda row: (row.q_value is None, row.q_value or 0.0),
+                        )
                     ],
                 )
                 if parsed.comparisons

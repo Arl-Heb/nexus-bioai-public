@@ -10,9 +10,11 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID
 
 import psutil
+from pydantic import BaseModel, ValidationError
 from sqlalchemy import Engine, func, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -26,7 +28,7 @@ from nexus.datasets.features import ENTREZ_COLUMN, GENE_COLUMN, MULTIPLE, read_a
 from nexus.datasets.manifest import DatasetManifest, FileRole
 from nexus.datasets.service import get_version, verified_files
 from nexus.engines.base import EngineInputs, ReferenceDataset, TrainedModel
-from nexus.engines.registry import get_engine
+from nexus.engines.registry import ENGINES, get_engine
 from nexus.entities.service import index_run
 from nexus.experiments.model_store import load_model, save_estimator
 from nexus.experiments.models import AnalysisRun, ModelRecord
@@ -40,6 +42,34 @@ logger = logging.getLogger(__name__)
 def _lock_key(run_id: UUID) -> int:
     """Postgres wants a signed 64-bit number."""
     return int.from_bytes(run_id.bytes[:8], signed=True)
+
+
+def stored_form(result: BaseModel, kind: str) -> dict[str, Any]:
+    """The result as it will be stored, checked against the schema that has to read it back.
+
+    Serialising through JSON turns NaN, which PostgreSQL rejects, into null. A null where the
+    schema wants a number cannot be read back, and a run nobody can read is a run lost, so this
+    fails here, where the reason is still in front of us, rather than at whoever opens the run.
+    """
+    # A kind with no engine is only reachable from a test or a retired engine's old run; there is
+    # nothing to compare the result against then, and the round trip below is still worth doing.
+    known = ENGINES.get(kind)
+    declared = known.result_type if known else type(result)
+    if not isinstance(result, declared):
+        raise NexusError(
+            f"The {kind} engine returned a {type(result).__name__} where it declares "
+            f"{declared.__name__}, so a reader loading this run would use the wrong schema."
+        )
+    stored: dict[str, Any] = json.loads(result.model_dump_json())
+    try:
+        type(result).model_validate(stored)
+    except ValidationError as error:
+        raise NexusError(
+            f"The {kind} result does not survive being stored and read back: "
+            f"{error.error_count()} of its fields came back as null against a type that does not "
+            f"allow it, usually a nan. {error}"
+        ) from error
+    return stored
 
 
 class Worker:
@@ -142,8 +172,7 @@ class Worker:
 
             output = engine.run(config, inputs)
 
-            # Serialising through JSON turns NaN, which PostgreSQL rejects, into null.
-            result = json.loads(output.result.model_dump_json())
+            result = stored_form(output.result, run.kind)
             report = engine.render_report(result, manifest, provenance)
             # The figures are built from the stored result, so the section is the same whoever
             # asks for it, and the report says which figures belong to it.

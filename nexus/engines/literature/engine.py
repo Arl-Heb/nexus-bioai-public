@@ -4,13 +4,15 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from typing import Any, ClassVar
 
+from pydantic import BaseModel
+
 from nexus.datasets.manifest import DatasetManifest, Modality
 from nexus.datasets.records import LiteratureRecord, load_records
 from nexus.engines.base import EngineConfig, EngineInputs, EngineOutput
 from nexus.engines.literature.analysis import (
     STOP_WORDS,
     changed_shares,
-    coauthor_groups,
+    coauthorships,
     counts_by_period,
     duplicate_groups,
     median_year,
@@ -30,6 +32,7 @@ from nexus.engines.literature.schemas import (
 )
 from nexus.engines.reporting import (
     BANNER,
+    agree,
     bullets,
     dataset_section,
     escape,
@@ -148,6 +151,7 @@ class LiteratureEngine:
     kind: ClassVar[str] = "literature_profile"
     modality: ClassVar[Modality] = Modality.LITERATURE
     config_type: ClassVar[type[EngineConfig]] = LiteratureConfig
+    result_type: ClassVar[type[BaseModel]] = LiteratureResult
 
     def run(self, config: LiteratureConfig, inputs: EngineInputs) -> EngineOutput:
         inputs.report_stage("loading")
@@ -224,7 +228,7 @@ class LiteratureEngine:
             DuplicateGroup(reason=reason, records=members)
             for reason, members in duplicate_groups(records)
         ]
-        groups = coauthor_groups(records, config.minimum_shared_authors)
+        groups = coauthorships(records, config.minimum_shared_authors)
 
         indexed = [record for record in records if record.mesh_terms]
         subjects = _subjects(indexed, config.reported_terms)
@@ -273,11 +277,15 @@ class LiteratureEngine:
                 "their ORCID, which survives a change of name and a shared one; the rest are still "
                 "matched by name."
             )
-        if groups and groups[0][0] >= max(_MERGED_RECORDS, _MERGED_SHARE * len(records)):
+        largest = max(groups, key=lambda group: len(group.members), default=None)
+        if largest and len(largest.members) >= max(_MERGED_RECORDS, _MERGED_SHARE * len(records)):
             warnings.append(
-                f"The largest co-authorship group holds {groups[0][0]} of {len(records)} records, "
-                "so it is probably several teams joined through common names. Raise "
-                f"minimum_shared_authors above {config.minimum_shared_authors} to separate them."
+                f"The largest co-authorship group holds {len(largest.members)} of {len(records)} "
+                f"records, which is probably several teams rather than one; "
+                f"{largest.pairs_linked} of its {largest.pairs} record pairs share authors "
+                "themselves, and the rest are in it through a path of shared authors. Raise "
+                f"minimum_shared_authors above {config.minimum_shared_authors} to separate them. "
+                "Namesakes written as one author join teams this way too."
             )
         return EngineOutput(
             LiteratureResult(
@@ -305,14 +313,16 @@ class LiteratureEngine:
                 duplicate_group_count=len(duplicates),
                 coauthor_groups=[
                     CoauthorGroup(
-                        author_count=len(names),
-                        record_count=record_count,
-                        authors=names[:_REPORTED_ROWS],
+                        author_count=len(group.authors),
+                        record_count=len(group.members),
+                        record_pairs=group.pairs,
+                        record_pairs_sharing_authors=group.pairs_linked,
+                        authors=group.authors[:_REPORTED_ROWS],
                     )
-                    for record_count, names in groups[:_REPORTED_ROWS]
+                    for group in groups[:_REPORTED_ROWS]
                 ],
                 coauthor_group_count=len(groups),
-                largest_coauthor_group=max((len(names) for _, names in groups), default=0),
+                largest_coauthor_group=max((len(group.authors) for group in groups), default=0),
                 citations=[
                     self._citation(record) for record in sorted(records, key=lambda r: -r.year)
                 ][:_REPORTED_CITATIONS],
@@ -367,8 +377,10 @@ class LiteratureEngine:
                 [
                     f"{parsed.record_count} records from {', '.join(parsed.sources)}, "
                     f"{parsed.earliest_year} to {parsed.latest_year}",
-                    f"{parsed.with_abstract} records have an abstract",
-                    f"{parsed.recent_records} records are from {parsed.split_year} on",
+                    f"{many(parsed.with_abstract, 'record')} "
+                    f"{agree(parsed.with_abstract, 'has', 'have')} an abstract",
+                    f"{many(parsed.recent_records, 'record')} "
+                    f"{agree(parsed.recent_records, 'is', 'are')} from {parsed.split_year} on",
                     f"{parsed.coauthor_group_count} co-authorship groups, the largest with "
                     f"{parsed.largest_coauthor_group} authors",
                 ]
@@ -409,14 +421,17 @@ class LiteratureEngine:
             ),
             "## Co-authorship groups",
             "",
-            "Teams with more than one record in this corpus, and their most frequent members.",
+            "Records joined by shared authors, directly or through another record in the group, "
+            "with their most frequent members. Where few of a group's record pairs share authors "
+            "themselves, it is a chain of teams rather than one team.",
             "",
             *table(
-                ["Records", "Authors", "Most frequent"],
+                ["Records", "Authors", "Pairs sharing authors", "Most frequent"],
                 [
                     [
                         str(group.record_count),
                         str(group.author_count),
+                        f"{group.record_pairs_sharing_authors} of {group.record_pairs}",
                         escape("; ".join(group.authors[:_NAMED_MEMBERS])),
                     ]
                     for group in parsed.coauthor_groups[:_REPORTED_GROUPS]

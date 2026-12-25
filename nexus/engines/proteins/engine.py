@@ -6,6 +6,7 @@ from typing import Any, ClassVar
 
 import numpy as np
 from numpy.typing import NDArray
+from pydantic import BaseModel
 
 from nexus.core.errors import InvalidInputError
 from nexus.datasets.manifest import DatasetManifest, Modality
@@ -13,13 +14,20 @@ from nexus.datasets.profiles import library_path, load_profiles
 from nexus.datasets.sequences import load_sequences
 from nexus.engines.base import EngineConfig, EngineInputs, EngineOutput
 from nexus.engines.ordination import MAXIMUM_POINTS, similarity_map
-from nexus.engines.proteins.analysis import alignment_cells, cluster, compare_all, describe
+from nexus.engines.proteins.analysis import (
+    alignment_cells,
+    cluster,
+    compare_all,
+    describe,
+    how_linked,
+)
 from nexus.engines.proteins.schemas import (
     DatabaseSearchConfig,
     DatabaseSearchResult,
     ProteinConfig,
     ProteinResult,
     ReferenceDescription,
+    SequenceClusterLinkage,
     SimilarityHit,
 )
 from nexus.engines.proteins.search import search, search_profiles
@@ -28,6 +36,7 @@ from nexus.engines.reporting import (
     bullets,
     dataset_section,
     escape,
+    many,
     number,
     reproducibility_section,
     table,
@@ -50,6 +59,7 @@ class ProteinSequenceEngine:
     kind: ClassVar[str] = "protein_sequence_analysis"
     modality: ClassVar[Modality] = Modality.PROTEIN
     config_type: ClassVar[type[EngineConfig]] = ProteinConfig
+    result_type: ClassVar[type[BaseModel]] = ProteinResult
 
     def run(self, config: ProteinConfig, inputs: EngineInputs) -> EngineOutput:
         inputs.report_stage("loading")
@@ -88,6 +98,28 @@ class ProteinSequenceEngine:
                 "descriptors were not computed."
             )
         groups = cluster(hits, config)
+        linkage = [
+            SequenceClusterLinkage(
+                members=len(group),
+                pairs=len(group) * (len(group) - 1) // 2,
+                pairs_linked=met,
+                pairs_unmatched=missing,
+                weakest_identity=weakest,
+            )
+            for group, (met, missing, weakest) in (
+                (group, how_linked(group, hits, config)) for group in groups
+            )
+        ]
+        chained = [entry for entry in linkage if entry.pairs_unmatched]
+        if chained:
+            worst = max(chained, key=lambda entry: entry.pairs_unmatched)
+            warnings.append(
+                "Members with no significant match between them turned up in "
+                f"{many(len(chained), 'cluster')}. The worst has {worst.members} members, of which "
+                f"{worst.pairs_linked} of {worst.pairs} pairs met the linking rule and "
+                f"{worst.pairs_unmatched} did not match at all. Single linkage only needs a path "
+                "from one member to the next, so read the pairs rather than the group."
+            )
         placed = None
         if distances is not None and len(sequences) <= MAXIMUM_POINTS:
             inputs.report_stage("map")
@@ -114,6 +146,8 @@ class ProteinSequenceEngine:
                 compared_pairs=pairs,
                 hits=hits,
                 clusters=groups,
+                cluster_linkage=linkage,
+                chained_clusters=len(chained),
                 similarity_map=placed,
                 methods=methods,
                 warnings=warnings,
@@ -159,8 +193,9 @@ class ProteinSequenceEngine:
             ),
             "## Similar sequences",
             "",
-            f"{len(parsed.hits)} significant matches among {parsed.compared_pairs} compared "
-            f"pairs, forming {len(parsed.clusters)} clusters.",
+            f"{many(len(parsed.hits), 'significant match', 'significant matches')} among "
+            f"{many(parsed.compared_pairs, 'compared pair')}, forming "
+            f"{many(len(parsed.clusters), 'cluster')}.",
             "",
             *table(
                 ["Sequence A", "Sequence B", "Identity", "Coverage A", "Coverage B", "Bits",
@@ -180,7 +215,16 @@ class ProteinSequenceEngine:
             ),
             "Clusters:",
             "",
-            *bullets(escape(group) for group in parsed.clusters[:_REPORTED_ROWS]),
+            *bullets(
+                f"{escape(group)} ({entry.pairs_linked} of {many(entry.pairs, 'pair')} met the "
+                f"rule, {entry.pairs_unmatched} not matched at all, weakest identity "
+                f"{entry.weakest_identity:.0%})"
+                for group, entry in zip(
+                    parsed.clusters[:_REPORTED_ROWS],
+                    parsed.cluster_linkage[:_REPORTED_ROWS],
+                    strict=False,
+                )
+            ),
             "## Warnings",
             "",
             *bullets(escape(warning) for warning in parsed.warnings),
@@ -213,6 +257,7 @@ class ProteinDatabaseSearchEngine:
     # blastp and phmmer search sequences; hmmscan searches a library of family profiles.
     reference_modalities: ClassVar[set[Modality]] = {Modality.PROTEIN, Modality.PROFILE}
     config_type: ClassVar[type[EngineConfig]] = DatabaseSearchConfig
+    result_type: ClassVar[type[BaseModel]] = DatabaseSearchResult
 
     def run(self, config: DatabaseSearchConfig, inputs: EngineInputs) -> EngineOutput:
         if inputs.reference is None:

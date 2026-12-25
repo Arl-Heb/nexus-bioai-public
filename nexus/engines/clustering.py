@@ -5,8 +5,33 @@ from dataclasses import dataclass
 
 import numpy as np
 from numpy.typing import NDArray
+from pydantic import BaseModel, Field
 from scipy.cluster.hierarchy import fcluster, leaves_list, linkage, optimal_leaf_ordering
 from scipy.spatial.distance import squareform
+
+
+def pairs_within(group: Sequence[str]) -> list[tuple[str, str]]:
+    """Every pair of a cluster's members, each sorted, so a cluster can be asked how much of it was
+    linked rather than how it was reached.
+    """
+    return [
+        (first, second) if first <= second else (second, first)
+        for index, first in enumerate(group)
+        for second in group[index + 1 :]
+    ]
+
+
+class ClusterLinkage(BaseModel):
+    """How much of one cluster met the rule it was formed by."""
+
+    members: int
+    pairs: int = Field(description="Pairs among the members, all of them")
+    pairs_linked: int = Field(
+        description=(
+            "Pairs that met the rule themselves. Single linkage only needs a path through the "
+            "group, so this can be far short of every pair"
+        )
+    )
 
 
 def single_linkage(edges: Iterable[tuple[str, str]], names: Iterable[str] = ()) -> list[list[str]]:

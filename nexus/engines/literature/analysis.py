@@ -3,12 +3,13 @@
 import re
 from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
+from dataclasses import dataclass
 from itertools import combinations, pairwise
 
 from scipy import stats
 
 from nexus.datasets.records import LiteratureRecord
-from nexus.engines.clustering import single_linkage
+from nexus.engines.clustering import pairs_within, single_linkage
 
 # Words that carry no subject matter. Kept short and visible on purpose: a long hidden stop
 # word list quietly decides what a corpus appears to be about.
@@ -239,16 +240,43 @@ def linked_records(
             seen.setdefault(name, []).append(record.record_id)
 
 
+@dataclass(frozen=True)
+class Coauthorship:
+    """A group of records joined by shared authors, and how much of it is joined directly."""
+
+    members: tuple[str, ...]
+    authors: list[str]
+    pairs: int
+    pairs_linked: int
+
+
+def coauthorships(records: Sequence[LiteratureRecord], minimum_shared: int) -> list[Coauthorship]:
+    """Largest first. The pair counts are what separate a team from a chain of teams."""
+    people = {record.record_id: set(record.people) for record in records}
+    linked = {
+        pair if pair[0] <= pair[1] else (pair[1], pair[0])
+        for pair in linked_records(records, minimum_shared)
+    }
+    groups = []
+    for members in single_linkage(pair for pair in linked):
+        counts = Counter(name for identifier in members for name in people[identifier])
+        pairs = pairs_within(members)
+        groups.append(
+            Coauthorship(
+                members=tuple(members),
+                authors=sorted(counts, key=lambda name: (-counts[name], name)),
+                pairs=len(pairs),
+                pairs_linked=sum(pair in linked for pair in pairs),
+            )
+        )
+    return groups
+
+
 def coauthor_groups(
     records: Sequence[LiteratureRecord], minimum_shared: int
 ) -> list[tuple[int, list[str]]]:
     """Most frequent first."""
-    people = {record.record_id: set(record.people) for record in records}
-    groups = []
-    for members in single_linkage(linked_records(records, minimum_shared)):
-        counts = Counter(name for identifier in members for name in people[identifier])
-        groups.append((len(members), sorted(counts, key=lambda name: (-counts[name], name))))
-    return groups
+    return [(len(group.members), group.authors) for group in coauthorships(records, minimum_shared)]
 
 
 def year_span(records: Iterable[LiteratureRecord]) -> tuple[int, int]:

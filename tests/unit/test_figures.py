@@ -535,7 +535,11 @@ def test_imaging_figures_say_what_their_units_and_sample_are() -> None:
     assert values["object count"]["Status"] == "q <= 0.05"
     assert values["object count"]["Relative difference"] == pytest.approx(0.2)
     # The colour of "significant" is pinned to the value, not to whatever the data holds.
-    assert differences.spec["encoding"]["color"]["scale"]["domain"] == ["q <= 0.05", "q > 0.05"]
+    assert differences.spec["encoding"]["color"]["scale"]["domain"] == [
+        "q <= 0.05",
+        "q > 0.05",
+        "not tested",
+    ]
     assert renders(differences.spec) > 5000
 
 
@@ -1350,6 +1354,19 @@ def test_a_distance_map_names_its_distance_and_what_the_page_loses() -> None:
         "No neighbour",
         "Cluster 2",
     ]
+
+
+def test_a_map_losing_nothing_says_so_instead_of_printing_minus_zero() -> None:
+    """The reports read "-0.0% of the eigenvalue total is negative" before this."""
+    from nexus.figures.specs import distance_map
+
+    result = placed_result(["Cluster 1", "Cluster 1", "Cluster 2", "Cluster 2"])
+    result["similarity_map"]["negative_eigenvalue_fraction"] = 0.0
+    figure = distance_map(result)
+    assert figure is not None
+    subtitle = " ".join(figure.spec["title"]["subtitle"])
+    assert "No eigenvalue is negative, so the page holds the distances as they are." in subtitle
+    assert "negative, which is the part" not in subtitle
 
 
 def test_the_items_in_no_cluster_are_always_the_muted_colour() -> None:
