@@ -400,6 +400,192 @@ def repeated_measures(
     return table
 
 
+def crossover(
+    frames: Sequence[pd.DataFrame],
+    periods: Sequence[Sequence[int]] | NDArray[np.int64],
+    *,
+    carry_over: bool = True,
+    carry_over_periods: int = 1,
+) -> pd.DataFrame:
+    """Condition effects in a crossover, with what the period before left behind.
+
+    `frames` are the conditions, rows lined up by subject, as `repeated_measures` takes them.
+    `periods` says, per subject, which period they were in that condition: row `s`, column `c`
+    is the place of condition `c` in subject `s`'s own sequence. That is what makes a crossover
+    different from a plain repeated-measures design, where everybody follows one order and a
+    carry-over cannot be separated from the condition at all.
+
+    The model is subject, condition and the condition that came immediately before, fitted by
+    least squares per taxon; the first period of each subject carries nothing. Without
+    `carry_over` it is subject and condition alone, which is the same comparison
+    `repeated_measures` makes without its sphericity correction.
+
+    `carry_over_periods=2` also holds what the period before that left behind, for an effect
+    that outlasts one period. It needs four conditions: with three, only the last period of a
+    subject has a condition two places back, and the term is estimated from almost nothing
+    (decision 226).
+    """
+    if len(frames) < 3:
+        raise ValueError("a crossover comparison needs at least three conditions")
+    if carry_over_periods not in (1, 2):
+        raise ValueError("a carry-over is held for one period or two")
+    if carry_over_periods == 2 and len(frames) < 4:
+        raise ValueError(
+            "holding a carry-over for two periods needs at least four conditions: with three, "
+            "only each subject's last period has a condition two places back"
+        )
+    counts = {len(frame) for frame in frames}
+    if len(counts) != 1:
+        raise ValueError("a crossover comparison needs the same subjects in every condition")
+    values = np.stack([frame.to_numpy(dtype=float) for frame in frames], axis=1)
+    subjects, conditions = values.shape[0], values.shape[1]
+    places = np.asarray(periods, dtype=int)
+    if places.shape != (subjects, conditions):
+        raise ValueError("periods needs one place per subject per condition")
+    for row in places:
+        if sorted(row.tolist()) != list(range(conditions)):
+            raise ValueError("each subject's periods have to name every condition exactly once")
+    if len(np.unique(places, axis=0)) < 2:
+        raise ValueError(
+            "every subject followed the same order, so nothing separates a carry-over from the "
+            "condition itself; this is a repeated-measures design, not a crossover"
+        )
+    before = _preceding(places)
+    subject_terms = _dummies(np.repeat(np.arange(subjects), conditions), subjects)
+    condition_terms = _dummies(np.tile(np.arange(conditions), subjects), conditions)
+    # -1 is the first period, which nothing precedes, so it is the level left out.
+    carried = _dummies(before.reshape(-1) + 1, conditions + 1)
+    observations = values.reshape(subjects * conditions, -1)
+    constant = np.ones((subjects * conditions, 1))
+    without_condition = [constant, subject_terms]
+    full = [constant, subject_terms, condition_terms]
+    if carry_over:
+        without_condition.append(carried)
+        full.append(carried)
+        if carry_over_periods == 2:
+            lingering = _dummies(_two_back(places).reshape(-1) + 1, conditions + 1)
+            without_condition.append(lingering)
+            full.append(lingering)
+    rss_full, rank_full = _residuals(np.hstack(full), observations)
+    rss_plain, rank_plain = _residuals(np.hstack(without_condition), observations)
+    if carry_over and rank_full - rank_plain < conditions - 1:
+        # A cyclic rotation does this: every subject meets condition c after the same one, so
+        # the two terms are the same column and no arithmetic can tell them apart.
+        raise ValueError(
+            "these sequences do not separate a carry-over from the condition itself: a "
+            "condition has to follow more than one other condition across the subjects"
+        )
+    error_degrees = subjects * conditions - rank_full
+    table = _effect_rows(
+        rss_plain, rss_full, rank_full - rank_plain, error_degrees, frames[0].columns
+    )
+    if carry_over:
+        rss_no_carry, rank_no_carry = _residuals(
+            np.hstack([constant, subject_terms, condition_terms]), observations
+        )
+        table = table.join(
+            _effect_rows(
+                rss_no_carry,
+                rss_full,
+                rank_full - rank_no_carry,
+                error_degrees,
+                frames[0].columns,
+            ).add_prefix("carry_over_")
+        )
+    tested = table["p_value"].notna()
+    table["q_value"] = np.nan
+    table.loc[tested, "q_value"] = stats.false_discovery_control(table.loc[tested, "p_value"])
+    return table
+
+
+def carry_over_confounding(periods: Sequence[Sequence[int]] | NDArray[np.int64]) -> float:
+    """How much of a condition the sequences let the carry-over explain, at worst.
+
+    A design can be estimable and still useless: in a rotation of one order every condition
+    follows the same one for all but the first subject, which leaves the two terms almost the
+    same column. Measured on that design, the condition is called in 1% of planted taxa against
+    52% with sequences drawn per subject, so it is worth saying rather than discovering.
+    """
+    places = np.asarray(periods, dtype=int)
+    subjects, conditions = places.shape
+    subject_terms = _dummies(np.repeat(np.arange(subjects), conditions), subjects)
+    condition_terms = _dummies(np.tile(np.arange(conditions), subjects), conditions)
+    carried = _dummies(_preceding(places).reshape(-1) + 1, conditions + 1)
+    others = np.hstack([np.ones((subjects * conditions, 1)), subject_terms, carried])
+    worst = 0.0
+    for column in range(condition_terms.shape[1]):
+        target = condition_terms[:, column : column + 1]
+        left, _ = _residuals(others, target)
+        spread = float(((target - target.mean()) ** 2).sum())
+        if spread > 0:
+            worst = max(worst, 1.0 - float(left[0]) / spread)
+    return worst
+
+
+def _preceding(places: NDArray[np.int64]) -> NDArray[np.int64]:
+    """Which condition each subject had in the period before this one, or -1 for the first."""
+    subjects, conditions = places.shape
+    before = np.full((subjects, conditions), -1, dtype=int)
+    for subject in range(subjects):
+        order = np.argsort(places[subject])
+        for place in range(1, conditions):
+            before[subject, order[place]] = int(order[place - 1])
+    return before
+
+
+def _two_back(places: NDArray[np.int64]) -> NDArray[np.int64]:
+    """Which condition each subject had two periods ago, or -1 where there was none."""
+    subjects, conditions = places.shape
+    back = np.full((subjects, conditions), -1, dtype=int)
+    for subject in range(subjects):
+        order = np.argsort(places[subject])
+        for place in range(2, conditions):
+            back[subject, order[place]] = int(order[place - 2])
+    return back
+
+
+def _dummies(levels: NDArray[np.int64], count: int) -> NDArray[np.float64]:
+    """Indicator columns with the first level left out, so the design keeps its rank."""
+    columns = np.zeros((len(levels), max(count - 1, 0)))
+    for index in range(1, count):
+        columns[:, index - 1] = levels == index
+    return columns
+
+
+def _residuals(
+    design: NDArray[np.float64], observations: NDArray[np.float64]
+) -> tuple[NDArray[np.float64], int]:
+    """Residual sum of squares per column, and the rank the fit actually used."""
+    solution, _, rank, _ = np.linalg.lstsq(design, observations, rcond=None)
+    left = observations - design @ solution
+    return np.asarray((left**2).sum(axis=0), dtype=float), int(rank)
+
+
+def _effect_rows(
+    restricted: NDArray[np.float64],
+    full: NDArray[np.float64],
+    degrees: int,
+    error_degrees: int,
+    columns: pd.Index,
+) -> pd.DataFrame:
+    """An F per taxon for what the extra terms account for."""
+    testable = (full > 0) & (degrees > 0) & (error_degrees > 0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        statistic = ((restricted - full) / max(degrees, 1)) / (full / max(error_degrees, 1))
+        explained = (restricted - full) / np.where(restricted > 0, restricted, np.nan)
+    statistic = np.where(testable, np.maximum(statistic, 0.0), np.nan)
+    return pd.DataFrame(
+        {
+            "statistic": statistic,
+            "explained_fraction": np.where(testable, explained, np.nan),
+            "p_value": np.where(
+                testable, stats.f.sf(statistic, max(degrees, 1), max(error_degrees, 1)), np.nan
+            ),
+        },
+        index=columns,
+    )
+
+
 def _trend_terms(
     values: NDArray[np.float64],
     between: NDArray[np.float64],
@@ -1049,6 +1235,23 @@ def pairwise(
     return combined.sort_values(["q_value", "taxon_id"], kind="stable")
 
 
+def stratum_imbalance(groups: NDArray[np.int64], strata: NDArray[np.int64]) -> float:
+    """The widest gap between two groups in the share of their samples holding one covariate level.
+    1.0 means a level belongs to one group alone.
+    """
+    widest = 0.0
+    for stratum in np.unique(strata):
+        shares = [
+            float(((strata == stratum) & (groups == level)).sum() / max((groups == level).sum(), 1))
+            for level in np.unique(groups)
+        ]
+        widest = max(widest, max(shares) - min(shares))
+    return widest
+
+
+LEAST_IN_A_CELL = 3  # two samples sit either side of their own middle, so a cell of two reads 0
+
+
 def dispersion(
     distances: Floats,
     groups: NDArray[np.int64],
@@ -1057,13 +1260,24 @@ def dispersion(
     blocks: NDArray[np.int64] | None = None,
     within_blocks: bool = False,
     keep_negative: bool = False,
-) -> tuple[float, float, Floats, float]:
+    strata: NDArray[np.int64] | None = None,
+    cell_centres: bool = False,
+) -> tuple[float, float, Floats, float, Floats]:
     """PERMDISP: are the groups equally spread around their centres?
 
     Worth running beside PERMANOVA, which also reacts to a difference in spread. Bray-Curtis isn't
     Euclidean, so some axes are imaginary; `keep_negative` subtracts them as Anderson (2006) does.
-    Returns F, p, the mean distance per group and the share held by negative eigenvalues.
+    `strata` holds a covariate still: labels are drawn within it, and with `cell_centres` the
+    distance is measured to the centre of the sample's own group and stratum rather than the
+    group's. Returns F, p, the mean distance per group, the share held by negative eigenvalues and
+    each sample's own distance.
     """
+    if strata is not None and blocks is not None:
+        raise ValueError(
+            "a dispersion test is permuted within subjects or within a covariate, not both"
+        )
+    if cell_centres and strata is None:
+        raise ValueError("a centre per cell needs the strata the cells are cut by")
     squared = distances**2
     samples = len(squared)
     centring = np.eye(samples) - np.ones((samples, samples)) / samples
@@ -1080,8 +1294,19 @@ def dispersion(
 
     def spread(assignment: NDArray[np.int64]) -> Floats:
         away = np.zeros(samples)
-        for level in levels:
-            members = assignment == level
+        if cell_centres and strata is not None:
+            # A cell's own middle, so a covariate that moves where samples sit does not read as
+            # spread. The group's label still has to travel with the sample for the statistic.
+            cells = [
+                (assignment == level) & (strata == stratum)
+                for level in levels
+                for stratum in np.unique(strata)
+            ]
+        else:
+            cells = [assignment == level for level in levels]
+        for members in cells:
+            if not members.any():
+                continue
             centre = coordinates[members].mean(axis=0)
             real = np.sum((coordinates[members] - centre) ** 2, axis=1)
             if not keep_negative or not imaginary.size:
@@ -1110,7 +1335,9 @@ def dispersion(
         return float((between / (len(levels) - 1)) / (within / (samples - len(levels))))
 
     observed = statistic(groups)
-    if blocks is None:
+    if strata is not None:
+        draw = _within_draw(groups, strata)
+    elif blocks is None:
         draw = _free_draw(groups)
     else:
         draw = _within_draw(groups, blocks) if within_blocks else _block_draw(groups, blocks)
@@ -1121,7 +1348,7 @@ def dispersion(
             extreme += 1
     away = spread(groups)
     means = np.asarray([away[groups == level].mean() for level in levels], dtype=float)
-    return observed, extreme / (permutations + 1), means, negative_share
+    return observed, extreme / (permutations + 1), means, negative_share, away
 
 
 COMPOSITION_TAXA = 8  # the measured eight-colour set; more bands than colours cannot be read

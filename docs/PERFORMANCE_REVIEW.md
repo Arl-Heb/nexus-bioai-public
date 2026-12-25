@@ -249,8 +249,23 @@ residues and 2.6 s at 400, against 0.01 s and 0.22 s for an ordered alignment al
   which is a dynamic programme per step and cannot be vectorised away. Half of each pair's cost is
   scoring the gapless threadings, one superposition each. Pairing by sequence remains available
   and is a hundred times faster, at the price of being wrong below about 25% identity.
-- `image_morphometry` holds every image of a dataset in memory at once. Streaming one image at a
-  time would remove the total-pixel cap; it is in `docs/NEXT_STEPS.md`.
+- `image_morphometry` does **not** hold a gallery in memory. This note used to say it did, which
+  was out of date: the engine has read one image at a time since decision 157. Measured on
+  2026-12-24 with `tracemalloc` around the run: four images of 512 by 512 peak at 15.9 MB of
+  tracked allocations and sixteen of the same size at 16.3 MB, where keeping the pixels would be
+  8.4 MB and 33.6 MB. The process' resident size does grow with a gallery in a throwaway script,
+  but that is the generator writing the files, not the run. Both figures are now pinned by
+  `test_a_bigger_gallery_does_not_cost_more_memory`.
+- Estimating a flat field off the gallery costs a **second read of every file**, and that is almost
+  all of it: 24 images of 512 by 512 take 4.50 s plain and 8.49 s with the estimate, peaking at
+  16.9 MB against 21.0 MB (measured 2026-12-24). The estimate itself is 64 by 64 block means, so
+  what grows is the reading, not the arithmetic. It is off by default.
+- Following objects and fitting their growth costs nothing worth naming beside the segmentation: 6
+  series of 20 frames at 384 by 384 run in 14.7 s, where the per-track line fits are a few hundred
+  least-squares problems of twenty points each. The 80 MB peak there is the frames of one series
+  being held while they are linked, which is the tracker's shape and not the growth fit's.
+- The total-pixel cap therefore applies only to `load_images`, which just one caller uses: the
+  `measure-bleed` command, where the images are a handful of single-stain controls.
 
 ## How to repeat this
 

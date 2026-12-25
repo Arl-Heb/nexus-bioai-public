@@ -20,6 +20,11 @@ def escape(value: object) -> str:
     return _MARKDOWN_SPECIAL.sub(r"\\\1", " ".join(str(value).split()))
 
 
+def many(count: int, thing: str, plural: str = "") -> str:
+    """So a report does not say "1 terms"."""
+    return f"{count} {thing if count == 1 else (plural or thing + 's')}"
+
+
 def number(value: float | None, digits: int = 3) -> str:
     if value is None:
         return "n/a"
@@ -79,6 +84,11 @@ def reproducibility_section(provenance: Mapping[str, Any]) -> list[str]:
         ),
         "Configuration:",
         "",
-        *(f"- `{key}`: {escape(value)}" for key, value in sorted(provenance["config"].items())),
+        # An empty list rendered to nothing at all, so the line read "- `covariates`: " and a
+        # reader could not tell an empty setting from a broken report.
+        *(
+            f"- `{key}`: {escape(value) if value or value == 0 else 'none'}"
+            for key, value in sorted(provenance["config"].items())
+        ),
         "",
     ]

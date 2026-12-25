@@ -1,6 +1,7 @@
+from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 
 from apps.api.dependencies import Limit, Offset, Reader, SessionDependency, Writer
 from apps.api.schemas import NoteCreate, NoteRead, NoteRevisionRead, NoteUpdate, Page
@@ -27,9 +28,11 @@ def create_note(body: NoteCreate, session: SessionDependency, principal: Writer)
 def list_notes(
     session: SessionDependency,
     principal: Reader,
-    project_id: UUID | None = None,
-    run_id: UUID | None = None,
-    project_notes_only: bool = False,
+    project_id: Annotated[UUID | None, Query(description="Only this project's notes")] = None,
+    run_id: Annotated[UUID | None, Query(description="Only the notes about this run")] = None,
+    project_notes_only: Annotated[
+        bool, Query(description="Leave out the notes about a run, keeping the project's own")
+    ] = False,
     limit: Limit = 50,
     offset: Offset = 0,
 ) -> Page[NoteRead]:

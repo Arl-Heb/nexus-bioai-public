@@ -188,6 +188,18 @@ def test_linear_model_matches_partial_regression() -> None:
     assert table["p_value"]["g"] == pytest.approx(2 * stats.t.sf(abs(effect / error), 37))
 
 
+def test_the_quality_block_counts_the_samples_in_each_batch_and_group() -> None:
+    """The figure of the design rests on these counts, so they are checked against the cohort."""
+    data = generate(SyntheticConfig(features=50, subjects=60, batches=3, batch_confounding=0.9))
+    report = assess_quality(analysis_data(data), "case", "control")
+    counted = {(item.batch, item.group): item.samples for item in report.group_batch_counts}
+    by_hand = data.metadata.groupby(["batch", "condition"]).size().to_dict()
+    assert counted == {key: int(value) for key, value in by_hand.items()}
+    assert sum(counted.values()) == len(data.metadata)
+    assert report.batch_label_association is not None
+    assert report.batch_label_association > 0.5, "the cohort was built confounded"
+
+
 def test_adjustment_removes_false_findings_caused_by_batch() -> None:
     settings = SyntheticConfig(
         informative_features=0, features=200, batch_confounding=0.6, batch_effect_sd=1

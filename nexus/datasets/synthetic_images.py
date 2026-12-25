@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 import tifffile
 from numpy.typing import NDArray
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from scipy import ndimage
 
 from nexus.datasets.images import PIXEL_SIZE_COLUMN
@@ -38,18 +38,24 @@ _DEPTH = np.iinfo(np.uint16).max
 class SyntheticImageConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    dataset_id: str = "synthetic-images"
-    seed: int = Field(default=1, ge=0)
-    images: int = Field(default=8, ge=2, le=200)
+    dataset_id: str = Field(
+        default="synthetic-images", description="Name the dataset is written under"
+    )
+    seed: int = Field(default=1, ge=0, description="Seed for the images; same seed, same pixels")
+    images: int = Field(default=8, ge=2, le=200, description="Images drawn, split between groups")
     size: int = Field(default=256, ge=64, le=2048, description="Images are square")
     objects: int = Field(default=25, ge=1, le=500, description="Discs in a control image")
     extra_objects: int = Field(
         default=10, ge=0, le=500, description="Added in the affected group, the planted effect"
     )
-    radius: float = Field(default=7.0, gt=1, le=50)
-    radius_spread: float = Field(default=1.0, ge=0, le=20)
+    radius: float = Field(default=7.0, gt=1, le=50, description="Mean disc radius, in pixels")
+    radius_spread: float = Field(
+        default=1.0, ge=0, le=20, description="Spread of the radii around it, in pixels"
+    )
     brightness: float = Field(default=0.45, gt=0, le=1, description="Disc intensity above noise")
-    background: float = Field(default=0.12, ge=0, le=0.9)
+    background: float = Field(
+        default=0.12, ge=0, le=0.9, description="Level the empty image sits at, as a fraction"
+    )
     blur: float = Field(default=1.5, ge=0, le=10, description="Point spread, in pixels")
     noise: float = Field(default=0.01, ge=0, le=0.5, description="Read noise, as a fraction")
     stain: float | None = Field(
@@ -86,6 +92,14 @@ class SyntheticImageConfig(BaseModel):
             "fixed field of view."
         ),
     )
+    interleaved_stain: bool = Field(
+        default=False,
+        description=(
+            "Record the stain as a channel of its own at every moment, so the file holds "
+            "channels and moments at once, the way a multi-channel time lapse is written: every "
+            "moment of the shapes, then every moment of the stain. Needs 'frames' and 'stain'."
+        ),
+    )
     step: float = Field(
         default=4.0,
         ge=0,
@@ -113,6 +127,44 @@ class SyntheticImageConfig(BaseModel):
         le=100,
         description="How many of each image's discs divide at that frame",
     )
+    growth_per_frame: float = Field(
+        default=0.0,
+        ge=-2,
+        le=2,
+        description=(
+            "How much each disc's radius changes per frame, in pixels. Positive grows them, "
+            "negative shrinks them. 0 leaves every disc the size it started."
+        ),
+    )
+    illumination_falloff: float = Field(
+        default=0.0,
+        ge=0,
+        le=0.8,
+        description=(
+            "How much dimmer the corners are than the middle, as a share. The whole image is "
+            "multiplied by it, objects included, which is what uneven lighting does and what a "
+            "flat field undoes. 0 lights the field evenly."
+        ),
+    )
+    touching_pairs: int = Field(
+        default=0,
+        ge=0,
+        le=20,
+        description=(
+            "Pairs of discs sent at one another so they overlap for a few frames and then part, "
+            "which looks like a division to anything reading areas and positions alone. 0 sends "
+            "none."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _check_lapse(self) -> "SyntheticImageConfig":
+        if self.interleaved_stain and not (self.frames and self.stain is not None):
+            raise ValueError(
+                "'interleaved_stain' writes a channel beside every moment, so it needs both "
+                "'frames' and 'stain'"
+            )
+        return self
 
 
 @dataclass(frozen=True)
@@ -129,6 +181,8 @@ class SyntheticImages:
     track_starts: dict[str, list[int]] = field(default_factory=dict)
     # Per image: (frame, parent disc, daughter disc) for every division drawn.
     divisions: dict[str, list[tuple[int, int, int]]] = field(default_factory=dict)
+    # Per image: (frame they are closest, first disc, second disc) for every pair sent to touch.
+    touches: dict[str, list[tuple[int, int, int]]] = field(default_factory=dict)
 
     def write(self, directory: Path) -> None:
         """One channel goes out as 16-bit PNG, several as TIFF, since PNG can't do 16-bit colour
@@ -203,6 +257,14 @@ def _place(
     return drawn
 
 
+def illumination_gain(size: int, falloff: float) -> NDArray[np.float64]:
+    """A radial vignette: 1 in the middle, 1 - falloff at the corners, as a lens gives."""
+    axis = (np.arange(size, dtype=float) - (size - 1) / 2.0) / ((size - 1) / 2.0)
+    rows, columns = np.meshgrid(axis, axis, indexing="ij")
+    radius = np.sqrt(rows**2 + columns**2) / np.sqrt(2.0)
+    return np.asarray(1.0 - falloff * radius**2, dtype=float)
+
+
 def _render(
     config: SyntheticImageConfig,
     discs: list[tuple[float, float, float]],
@@ -221,6 +283,9 @@ def _render(
     plane = gradient + config.brightness * mask
     if config.blur:
         plane = np.asarray(ndimage.gaussian_filter(plane, config.blur), dtype=float)
+    if config.illumination_falloff:
+        # The lighting multiplies what is there, so it dims an object and its background alike.
+        plane = plane * illumination_gain(size, config.illumination_falloff)
     # Shot noise scales with intensity; read noise does not.
     plane = plane + generator.normal(0.0, config.noise, plane.shape)
     plane = (
@@ -254,6 +319,7 @@ def _series(
     list[list[tuple[float, float]]],
     list[int],
     list[tuple[int, int, int]],
+    list[tuple[int, int, int]],
 ]:
     """A time series: the same discs drawn frame by frame, each moving at its own speed.
 
@@ -270,6 +336,9 @@ def _series(
     born = [0] * len(discs)
     tracks: list[list[tuple[float, float]]] = [[place] for place in positions]
     divisions: list[tuple[int, int, int]] = []
+    touches = _send_together(config, generator, positions, radii, angles, speeds)
+    for which, place in enumerate(positions):
+        tracks[which] = [place]
     frames, masks = [], []
     for index in range(config.frames):
         if index and index == config.divide_at_frame:
@@ -299,6 +368,10 @@ def _series(
             ):
                 if not alive[which] or born[which] == index:
                     continue
+                if config.growth_per_frame:
+                    # A radius, not an area: a disc growing steadily is what a cell does, and
+                    # the area then grows faster than the frame count, which is the point.
+                    radii[which] = max(1.0, radii[which] + config.growth_per_frame)
                 step = (
                     speed * np.sin(angle) + generator.normal(0.0, config.wander),
                     speed * np.cos(angle) + generator.normal(0.0, config.wander),
@@ -313,7 +386,67 @@ def _series(
         plane, mask = _render(config, inside, generator, stain)
         frames.append(plane)
         masks.append(mask)
-    return np.stack(frames), np.stack(masks), discs, tracks, born, divisions
+    return np.stack(frames), np.stack(masks), discs, tracks, born, divisions, touches
+
+
+def _imaging_for(config: SyntheticImageConfig) -> Imaging:
+    if config.interleaved_stain:
+        return Imaging(
+            planes_are=StackAxis.CHANNEL,
+            moments_per_channel=config.frames,
+            time_index=0,
+            channel_names=["shapes", "stain"],
+        )
+    if config.frames:
+        return Imaging(projection=Projection.PLANE, plane_index=0, planes_are=StackAxis.TIME)
+    return Imaging()
+
+
+def _send_together(
+    config: SyntheticImageConfig,
+    generator: np.random.Generator,
+    positions: list[tuple[float, float]],
+    radii: list[float],
+    angles: list[float],
+    speeds: list[float],
+) -> list[tuple[int, int, int]]:
+    """Send pairs of discs at one another so they overlap in the middle of the series and part.
+
+    They pass each other at constant speed, which is all it takes: while they overlap the
+    renderer draws one object, and what comes out the other side is two objects of the areas
+    that went in. That is the case a division detector has to tell apart from a division, and
+    positions and areas on their own cannot (decision 219).
+    """
+    touches: list[tuple[int, int, int]] = []
+    pairs = min(config.touching_pairs, len(positions) // 2)
+    if not pairs or config.frames < 4:
+        return touches
+    meet = config.frames // 2
+    for pair in range(pairs):
+        first, second = 2 * pair, 2 * pair + 1
+        radius = max(radii[first], radii[second])
+        radii[first] = radii[second] = radius
+        heading = float(generator.uniform(0.0, 2.0 * np.pi))
+        speed = max(config.step, radius / 2.0)
+        # Far enough apart at the start that they are two objects until they meet.
+        reach = speed * meet
+        middle = (
+            float(generator.uniform(reach + radius, config.size - reach - radius)),
+            float(generator.uniform(reach + radius, config.size - reach - radius)),
+        )
+        across = heading + np.pi / 2.0
+        # They pass shoulder to shoulder rather than through one another's centres, so what the
+        # renderer draws while they overlap is two discs pressed together, not one disc.
+        offset = radius * 0.7
+        for which, side in ((first, 1.0), (second, -1.0)):
+            positions[which] = (
+                middle[0] - side * reach * np.sin(heading) + side * offset * np.sin(across),
+                middle[1] - side * reach * np.cos(heading) + side * offset * np.cos(across),
+            )
+            angles[which] = heading if side > 0 else heading + np.pi
+            speeds[which] = speed
+        touches.append((meet, first, second))
+    return touches
 
 
 def generate_images(config: SyntheticImageConfig) -> SyntheticImages:
@@ -323,6 +456,7 @@ def generate_images(config: SyntheticImageConfig) -> SyntheticImages:
     tracks: dict[str, list[list[tuple[float, float]]]] = {}
     starts: dict[str, list[int]] = {}
     divisions: dict[str, list[tuple[int, int, int]]] = {}
+    touches: dict[str, list[tuple[int, int, int]]] = {}
     for index in range(config.images):
         affected = index % 2 == 1
         expected = config.objects + (config.extra_objects if affected else 0)
@@ -340,10 +474,15 @@ def generate_images(config: SyntheticImageConfig) -> SyntheticImages:
             else 0.0
         )
         if stacked:
-            plane, mask, drawn, path, born, divided = _series(
-                config, count, generator, min(stain, 1.0)
+            plane, mask, drawn, path, born, divided, met = _series(
+                config, count, generator, 0.0 if config.interleaved_stain else min(stain, 1.0)
             )
             tracks[name], starts[name], divisions[name] = path, born, divided
+            touches[name] = met
+            if config.interleaved_stain:
+                # Channel-major: every moment of the shapes, then every moment of the stain.
+                lit = [_stain_channel(config, frame, min(stain, 1.0), generator) for frame in mask]
+                plane = np.concatenate([plane, np.stack(lit)])
         else:
             plane, mask, drawn = _draw(config, count, generator, min(stain, 1.0))
         planes[name], masks[name], objects[name] = plane, mask, drawn
@@ -371,13 +510,7 @@ def generate_images(config: SyntheticImageConfig) -> SyntheticImages:
         source=Source(repository="synthetic", retrieved_at=datetime.now(UTC).date()),
         access=Access(classification="synthetic", license_or_terms="Generated by NEXUS BioAI"),
         biology=Biology(organism="synthetic", modality=Modality.IMAGING),
-        imaging=Imaging(
-            projection=Projection.PLANE,
-            plane_index=0,
-            planes_are=StackAxis.TIME,
-        )
-        if config.frames
-        else Imaging(),
+        imaging=_imaging_for(config),
         study=Study(design="Simulated image set with planted objects", sample_count=len(planes)),
         metadata_columns=MetadataColumns(sample_id=ID_COLUMN, subject_id="subject_id"),
         files=[
@@ -386,5 +519,5 @@ def generate_images(config: SyntheticImageConfig) -> SyntheticImages:
         ],
     )
     return SyntheticImages(
-        manifest, planes, pd.DataFrame(rows), masks, objects, tracks, starts, divisions
+        manifest, planes, pd.DataFrame(rows), masks, objects, tracks, starts, divisions, touches
     )

@@ -3748,10 +3748,9 @@ the truth as often as the bootstrap — 11 of 12 under light censoring, 12 of 12
 with median widths of 0.294 against 0.290 and 0.370 against 0.348. It takes 0.05 seconds where
 the bootstrap takes five to seven.
 
-What it leaves out is said in the code, the configuration, the warning and the report: Fine and
+What it left out was said in the code, the configuration, the warning and the report: Fine and
 Gray's variance carries a second term for the censoring curve being estimated rather than
-known, and this does not. The bootstrap stays the default and is the one to believe where the
-two disagree.
+known. Decision 217 put that term in and measured it; the bootstrap stays the default.
 
 The same measurement corrects something decision 165 asserted and never checked. It said a
 weighted likelihood's own variance understates the spread of its estimate, so model-based
@@ -3990,10 +3989,9 @@ right in the tail as well, and more so. Those pairs are now a test; it asserts b
 formula never reads below what was simulated and that it stays within a factor of ten, since a
 bound that answers 1.0 to everything would also be an upper bound.
 
-What is still not claimed: these are exponential times with independent censoring and a null
-predictor, which is the null the pricing simulation assumes rather than every null a real
-cohort could be. A cohort with heavy ties or a predictor that drifts with the clock was not
-tried.
+What is still not claimed here: these are exponential times with independent censoring and a
+null predictor, which is the null the pricing simulation assumes rather than every null a real
+cohort could be. Five less tidy nulls were tried later, in decision 232.
 
 ## 204. Following an object through a division, and saying what that claim rests on
 
@@ -4346,3 +4344,1226 @@ that said.
 
 Neither file is common. Both are the kind where a reader quietly produces numbers that look fine,
 which is worse than a refusal.
+
+## 217. The sandwich carries Fine and Gray's censoring term, and it is small
+
+Decision 192 added the one-pass sandwich for the subdistribution model and said plainly what it
+left out: Fine and Gray's variance has a second term for the censoring curve being an estimate
+rather than the truth. That term is now in, following the Cox-censoring version in technical
+report 61 from the Medical College of Wisconsin (2013), specialised to the Kaplan-Meier censoring
+curve used here, where the covariate part of their influence term drops out and what is left is
+the at-risk count. Only people who had a competing event carry a weight that depends on the
+curve, so only their rows feed the term, and it is spent on whoever was censored.
+
+Measured on Fine and Gray's own construction, 300 people, 200 cohorts a row, against the spread
+of the fits themselves:
+
+| competing-event share | censored | spread of the fits | without the term | with it |
+| --- | --- | --- | --- | --- |
+| 32% | 19% | 0.0844 | 0.0894, covers 95.0% | 0.0893, covers 95.0% |
+| 20% | 48% | 0.1121 | 0.1082, covers 95.5% | 0.1082, covers 95.5% |
+| 11% | 69% | 0.1414 | 0.1390, covers 96.5% | 0.1389, covers 96.5% |
+| 19% | 71% | 0.1816 | 0.1845, covers 95.5% | 0.1844, covers 95.5% |
+| 18% | 77% | 0.2452 | 0.2481, covers 93.9% | 0.2480, covers 93.9% |
+| 10% | 86% | 0.2992 | 0.2795, covers 92.9% | 0.2795, covers 92.9% |
+
+So the honest summary is that the term belongs there and nobody was being misled without it: it
+moves the standard error in the third decimal and changes no coverage figure at 200 cohorts a row.
+It is on by default because it is the published estimator and the cost is one more pass of the
+same shape — 0.016 to 0.036 seconds at 800 people, against five to seven seconds for the
+bootstrap. `censoring_term=False` gives the old number back.
+
+What the measurement did show is where the term stops being small. Censoring here is independent
+of the predictor, and the term's rows are about 2% of the score rows; make the censoring clock
+lean on the predictor and they double to about 4%, with the standard error moving by about 1%.
+That is the direction the method says it should move, and it is a test
+(`test_censoring_that_leans_on_the_predictor_makes_the_term_bigger`). A predictor that moves the
+censoring also breaks the single curve these weights rest on, so the real answer there is a
+censoring model with covariates in it, which is the next step rather than this one.
+
+## 218. A censoring model behind the subdistribution weights, because one curve bends the estimate
+
+Measuring decision 217 turned up the question underneath it. The weights in a Fine-Gray fit rest
+on a censoring curve, and until now that was one Kaplan-Meier curve for the whole cohort, which
+assumes being censored has nothing to do with the covariates. Where that fails, the problem is not
+the interval but the estimate.
+
+Measured on Fine and Gray's own construction with a planted subdistribution ratio of 2, 400 people,
+120 cohorts a row, censoring drawn from an exponential clock whose mean is `exp(k · predictor)`:
+
+| censoring clock | censored | one shared curve | a censoring model |
+| --- | --- | --- | --- |
+| independent of the predictor | 48% | 2.008 (bias +0.004 ± 0.009) | 2.009 (+0.004 ± 0.009) |
+| `k = 1` | 49% | 2.112 (+0.054 ± 0.009) | 2.015 (+0.007 ± 0.009) |
+| `k = 2` | 49% | 2.152 (+0.073 ± 0.009) | 2.016 (+0.008 ± 0.010) |
+| `k = -2` | 49% | 1.761 (−0.127 ± 0.011) | 2.016 (+0.008 ± 0.011) |
+
+The bend is six to twelve standard errors of the mean, so it is the estimate moving and not noise.
+`censoring_model="cox"` gives each person their own curve, `exp(-Λ̂₀(t)·exp(γᵀX))` from a Cox model
+of being censored, and the weight becomes that curve at the failure time over the same curve at
+their own time. The spread of the estimate barely moves (0.101 against 0.105 at `k = 2`), and where
+censoring is independent the two agree, which is what makes it safe to offer at all.
+
+Three things it does not get: its intervals have to be bootstrapped, because the one-pass variance
+of decision 217 accounts for one shared curve being estimated and not for a censoring model's own
+uncertainty — that pairing is refused rather than quietly reported. A censoring model can be wrong
+in its own right, and nothing here checks it. And it still needs the covariates to be the whole
+reason, which is the same assumption as before, one step further out.
+
+To make the setting findable by somebody who does not know they need it, every subdistribution run
+now fits a Cox model of the censoring and says which covariates it depends on at p below 0.01,
+naming the setting. On a cohort where nothing leans, the run says nothing.
+
+## 219. A track that comes back out of another object, instead of a false division
+
+Decision 204 said plainly what the division detector could not do: two objects that touched and
+parted look exactly like one that divided, because in the frame where it happens the positions and
+the areas are the same. That sentence was never measured, because the generator had no way to plant
+a touch. It does now — `touching_pairs` sends pairs of discs at one another shoulder to shoulder, so
+they overlap for a few frames and part, and `SyntheticImages.touches` records which pairs and when.
+
+Measured first, on 8 series of 12 frames with 15 planted touches and nothing dividing:
+
+| segmentation | divisions called | tracks carried through |
+| --- | --- | --- |
+| watershed split off, rule off | 13 | 0 |
+| watershed split off, rule on | 1 | 14 |
+| watershed split on (the default), either way | 2 | 0 |
+
+Two things in that table. The first is that **the real defence against this is the segmentation, not
+the tracker**: where the watershed splits touching objects, which is the default, a pair that touches
+is still two objects and nothing has to be told apart afterwards — 2 false calls in 15 touches
+rather than 13.
+
+The second is the rule, for the cases it does merge. What tells a touch from a division is not the
+frame it happens in but what came before: a pair comes out at the areas that went in, while a
+division's daughters are each a part of their parent. So a track that runs into another one is
+remembered for `TOUCH_MEMORY = 6` frames, and an object appearing beside its absorber at the area it
+went in with is read as that track carrying on, not as a new daughter. Its frames skip the ones it
+spent out of sight, which the report and the `paused_frames` field both say.
+
+The cost, measured on 16 planted divisions with nothing touching: one of them read as a track coming
+back rather than a division, against 16 of 16 called before. So the trade is twelve false divisions
+removed for one true one lost, which is why it is on whenever divisions are followed rather than a
+setting of its own. A pair that touches and never parts is still two objects becoming one, and a
+pair whose areas change while they are merged is still a division as far as this can tell. Both are
+said in the run's own words.
+
+## 220. A carry-over term for a crossover, and the design it needs
+
+Decision 158 built the repeated-measures comparison over three or more conditions and said what it
+left: a crossover whose periods are not independent, where what one condition left behind is still
+there in the next. `crossover(frames, periods)` in the microbiome analysis fits subject, condition
+and the condition of the period before by least squares per taxon; `MicrobiomeConfig.period_column`
+names the column saying which period of their own sequence each sample is.
+
+Two checks that it is the same comparison underneath. Without the carry-over term its F agrees with
+`repeated_measures` to 1e-14 — the uncorrected one, since this model has no sphericity correction.
+And with nothing carried over, the condition effect reads the same either way.
+
+What the term buys, measured against a planted effect of exactly 1.0 over 12 cohorts of 20 subjects
+and 4 conditions:
+
+| carry-over planted | ignoring it | with the term |
+| --- | --- | --- |
+| none | 1.016 | 1.025 |
+| 0.8 | 0.826 | 1.025 |
+| 1.5 | 0.660 | 1.025 |
+
+So ignoring a carry-over pulls the condition effect towards nothing by about half the carry-over's
+own size, and the term removes that. End to end on a generated crossover with a carry-over of 0.8
+planted: 8 of the 10 planted taxa called against 7 without the periods, and the carry-over itself
+called in 8 of the 12 taxa the run reports.
+
+The part worth knowing before designing a study. The term is only estimable where subjects took the
+conditions in different orders, and one order for everybody is refused by name. But estimable is not
+the same as useful: in a **rotation of one order** every condition follows the same one for all but
+the first subject, and `carry_over_confounding` measures 0.82 of a condition accounted for by what
+came before it, against 0.12 to 0.43 for sequences drawn per subject. On those cohorts a rotation
+called a planted effect in **1%** of the taxa where drawn sequences called it in **52%**. The run
+says so above 0.6 rather than refusing, because the number is the honest thing to report.
+
+The generator gained `drawn_sequences` and `carry_over` to make the measurement possible at all,
+and every crossover it writes now carries a `period` column. Only the condition immediately before
+is carried: an effect lasting two periods, or one that depends on the condition it lands in, is not
+modelled, and the run's limitations say so.
+
+## 221. Checking the censoring model the weights came from
+
+Decision 218 offered `censoring_model="cox"` so that a study where being censored depends on the
+covariates gets a censoring curve per person. That model carries an assumption of its own, and
+nothing was checking it: one coefficient per covariate says the *censoring* hazard ratio holds
+still over the follow-up. `censoring_hazards(...)` in the survival analysis turns decision 115's
+Grambsch-Therneau check on that fit, and the engine runs it whenever it weighted by a censoring
+model, reporting it as `subdistribution.censoring_check` beside `subdistribution.censoring_model`.
+
+Measured over twelve cohorts of 400 with a subdistribution ratio of 2 planted, censoring drawn
+from `exp(k z)`:
+
+| censoring | check calls p<0.05 | shared curve reads | censoring model reads |
+| --- | --- | --- | --- |
+| independent | 1 of 12 | 1.955 | 1.955 |
+| leaning, same way throughout (k=1) | 1 of 12 | 2.119 | 2.019 |
+| leaning, reversing at t=0.6 (k=1) | 12 of 12 | 1.940 | 2.015 |
+| leaning, reversing at t=0.6 (k=1.5) | 12 of 12 | 1.792 | 1.921 |
+| leaning after t=0.5 only (k=2) | 12 of 12 | 1.821 | 1.870 |
+| leaning before t=0.5 only (k=2) | 12 of 12 | 1.723 | 1.902 |
+
+So the check is quiet where the model holds and certain where it does not, and the last three rows
+are the reason it is worth reporting: a censoring model is not a free pass. Where its own ratio
+moved, the weighted estimate is still off — 1.87 and 1.90 against a planted 2.00 — better than the
+shared curve but not fixed. The warning says that in words rather than implying the setting settled
+the matter, and the report's paragraph says which way the check came out.
+
+Nothing is checked for a shared Kaplan-Meier curve, because it assumes nothing about covariates to
+check. The check is `None` where fewer than two people were censored, or where the censoring model
+cannot be fitted at all.
+
+## 222. A flat field read off the images, and the two ways it goes wrong
+
+Decision 162 divides each image by a flat field the dataset carries. Most datasets carry none, and
+the usual answer — the per-pixel median over the set — was left unbuilt because it assumes the
+objects are sparse and move about. `estimate_flat_field` builds it now, with the measurement that
+says where it holds.
+
+First, the generator had nothing to measure against: its shading was an additive background slope,
+not lighting. `illumination_falloff` multiplies the whole image, objects included, by a radial
+vignette, which is what a lens does and what a flat field undoes.
+
+What the estimate recovers, against a field spanning 1.00 in the middle to 0.60 at the corners,
+as rms error over the frame:
+
+| gallery | crowding | rms | worst |
+| --- | --- | --- | --- |
+| 8 images, 25 objects | 0.000 | 0.015 | 0.158 |
+| 16 images, 25 objects | 0.000 | 0.005 | 0.037 |
+| 40 images, 25 objects | 0.000 | 0.005 | 0.031 |
+| 40 images, 120 objects | 0.000 | 0.068 | 0.373 |
+| 40 images, 300 objects | 0.034 | 0.099 | 0.431 |
+| 40 images, discs of radius 16 | 0.207 | 0.273 | 0.594 |
+| objects clustered in the middle | 0.066 | 0.679 | 3.049 |
+| objects that never move | 0.118 | 0.319 | 1.061 |
+
+So it is worth having where the objects are sparse and move, and catastrophic where they are not:
+a field made of their shadow reads three times the true gain. The crowding column is the guard —
+the share of blocks bright in more than half the images — and it separates the two cleanly: 0.000
+on every gallery the estimate recovered, 0.034 or more on every one it did not. `CROWDED = 0.02`
+sits between them, and below `LEAST_IMAGES_TO_ESTIMATE = 16` images the median is noisier than the
+unevenness it is meant to measure. Past either, nothing is corrected and the run says which guard
+it was and to photograph a blank field of view instead.
+
+End to end through the engine, discs near the edge of the frame against discs near the middle:
+uncorrected 0.878, estimated field 1.041, where 1.000 is right. The 4 per cent left over is the
+second failure, and it cannot be guarded against: **the estimate cannot tell the lighting from a
+background that is uneven in its own right.** With the lighting already even, dividing by the
+estimate moves the same ratio from 0.990 to 1.046 — it makes a correct measurement worse. That is
+reported in the warnings, in the report's own paragraph and in the unevenness figure, which for an
+estimated field is the size of the correction rather than a measurement of the instrument.
+
+The estimate is taken over 64 by 64 block means rather than pixels, so that no image is held whole
+(decision 157): a field is smooth, and the block version measured as well as the full-resolution
+one wherever either can be trusted (0.0050 against 0.0053 rms at 40 images). It costs a second read
+of the files and, measured, 21 MB of peak memory on 20 images of 512 squared, which 20 planes alone
+would be 42 MB of.
+
+## 223. Following an object's size through the moments
+
+Decision 149 let a run name which moment of a time series to measure, and said what was missing:
+following a measurement through the moments, which "needs a longitudinal model rather than a
+reader". The tracker already carries each object's area in every frame it was seen in, so the
+model is a small one. `Track.area_per_frame` fits that series by least squares and
+`growth_over_frames` takes a one-sample t over those rates. The result carries
+`ObjectTrack.area_per_frame_px` and an `ImagingResult.growth` summary; the generator grows or
+shrinks each disc by `growth_per_frame` pixels of radius a frame, so there is a planted answer.
+
+**The track is the unit, not the frame.** A track's areas are one object measured again and again;
+counting them as independent observations would call a rate real in any cohort large enough. Below
+`LEAST_FRAMES_FOR_GROWTH = 5` frames no rate is fitted at all, and the fit uses the frame numbers
+rather than their order, so the frames a track spent inside another object (decision 219) cost it
+only those moments.
+
+Measured over four series each way, 12 discs of radius 9 over 14 frames, against the area a disc
+of that radius actually gains:
+
+| drawn | truth | measured median | called p<0.05 |
+| --- | --- | --- | --- |
+| +0.3 px of radius a frame | +20.6 px² | +19.8 | 8 of 8 |
+| +0.6 | +48.6 | +46.3 | 8 of 8 |
+| -0.3 | -13.3 | -13.2 | 8 of 8 |
+| nothing | 0 | -0.02 | 0 of 8 |
+
+Over 24 galleries with nothing growing, nothing was called and the largest median rate was 0.19
+pixels of area a frame.
+
+The trap, found by measuring the null twice: with objects touching the edge of the frame **kept**,
+the same nothing-growing galleries were called in 2 of 8, because an object drifting out of view
+shrinks as it goes and that is a perfectly good straight line. Leaving them out takes it to 0 of 24.
+`exclude_border_objects` is already on by default; where it is off and a rate is reported, the run
+says in the warnings and in the report that the rate holds objects leaving the frame.
+
+What this does not do is tell growth from a changing threshold: a series that dims as it is
+photographed loses pixels at the edge of every object, and this reads it as shrinking. That is why
+the flat field and the exposure normalisation come first in the same run.
+
+## 224. Drawing the growth rather than only reporting it
+
+Decision 223 reports one rate per object and a test over those rates. `object_growth` in
+`nexus/figures/specs.py` draws the thing the rate was fitted to: each track's area against the
+frames it was seen in, one line per object, coloured by its own rate. That is the only way to see
+whether a rate is a steady change, a jump between two frames, or one strange moment — the same
+reason the proportional-hazards check carries its residual points (decision 115).
+
+For it, `ObjectTrack` now carries `areas` and `seen_in` beside the rows and columns it already
+carried. A rate drawn from a summary would be a line through numbers nobody can see.
+
+Two details settled by looking at it rendered rather than by reasoning. The frame axis is forced to
+whole numbers (`tickMinStep: 1`), because a frame is counted and an axis offering 7.5 points at a
+moment that does not exist. And the colour scale only diverges where the objects actually go both
+ways: a legend with a colour for shrinking objects, in a run where nothing shrank, is a claim about
+the data.
+
+While counting for this, the figure total in `docs/NEXT_STEPS.md` was found stale at 18; there are
+41.
+
+## 225. The one-pass interval, offered with a censoring model
+
+Decision 218 refused `subdistribution_interval="sandwich"` together with `censoring_model="cox"`,
+because decision 217's censoring term is written for one shared Kaplan-Meier curve. That left the
+censoring-model path with a bootstrap as its only interval, at five to seven seconds against the
+sandwich's 0.05.
+
+The refusal was never measured. Measured now, on Fine and Gray's own construction with a planted
+subdistribution ratio of 2 and censoring drawn on a clock that leans on the predictor, the term
+turns out to be as small here as it is under a shared curve — standard errors over eight cohorts of
+400:
+
+| censoring | bootstrap | one pass, no censoring term |
+| --- | --- | --- |
+| independent | 0.0928 | 0.0945 |
+| leaning, k = +1 | 0.1041 | 0.1020 |
+| leaning, k = −1 | 0.1147 | 0.1156 |
+
+And what matters more than the width, coverage over 60 cohorts of 300 a row, against a nominal 95
+per cent:
+
+| censoring | one pass covers | its width | bootstrap covers | its width |
+| --- | --- | --- | --- | --- |
+| independent | 57 of 60 | 0.423 | 20 of 20 | 0.427 |
+| leaning, k = +1 | 58 of 60 | 0.445 | 19 of 20 | 0.452 |
+| leaning, k = −1 | 57 of 60 | 0.524 | 20 of 20 | 0.528 |
+| leaning, k = +2 | 59 of 60 | 0.489 | 20 of 20 | 0.516 |
+
+231 of 240, which is 96 per cent, at the bootstrap's own width. So the pair is now allowed, with
+the censoring term left out rather than approximated, and the run says that in the warnings: what
+is missing is the part accounting for the censoring model being fitted, and the bootstrap, which
+refits that model on every resample, is the slower answer this was checked against.
+
+`sandwich_variance` still raises where a caller asks for the censoring term with a censoring model,
+because that term would be the wrong arithmetic rather than a missing one. Only `fine_gray` knows
+to leave it out, and it does so by name.
+
+## 226. A carry-over that outlasts one period
+
+Decision 220 holds what the period immediately before left behind, and named what it did not: an
+effect that lasts two periods. `crossover(..., carry_over_periods=2)` and
+`MicrobiomeConfig.carry_over_periods` hold the condition two places back as well, and the generator
+gained `second_carry_over` so there is a planted answer.
+
+Measured against a planted condition effect of 1.00, 20 subjects over 5 conditions, ten cohorts a
+row, as the median over the planted taxa:
+
+| planted carry-over | no term | one period | two periods |
+| --- | --- | --- | --- |
+| none | 0.990 | 1.007 | 0.996 |
+| 0.8 for one period | 0.850 | 1.007 | 0.996 |
+| 0.8 then 0.5 | 0.778 | 0.910 | 0.996 |
+| 0.8 then 0.8 | 0.734 | 0.852 | 0.996 |
+| nothing, then 0.8 two periods later | 0.874 | 0.852 | 0.996 |
+
+The last row is the one worth keeping: where the lingering effect skips a period, the one-period
+term does not merely fall short, it reads the same as the model with nothing in it, because it is
+holding the wrong period constant.
+
+What it costs, on cohorts where nothing lingers past one period, as the spread of the condition
+effect over twelve cohorts:
+
+| cohort | one period | two periods |
+| --- | --- | --- |
+| 20 subjects, 4 conditions | 0.134 | 0.146 |
+| 10 subjects, 4 conditions | 0.201 | 0.243 |
+| 8 subjects, 5 conditions | 0.203 | 0.220 |
+| 12 subjects, 3 conditions | 0.163 | **0.618** |
+
+Three conditions is why this is refused below four rather than merely warned about: only each
+subject's last period has a condition two places back, so the term is estimated from almost
+nothing and the estimate falls apart. Everywhere else the cost is a tenth to a fifth of the spread,
+which is why it is asked for rather than assumed.
+
+End to end on a generated crossover with both periods planted: one period finds 8 of the 10 planted
+taxa and two find 9. What is still not modelled is an effect that depends on the condition it is
+carried into, which needs a term per pair and the samples to estimate it.
+
+## 227. A carry-over that depends on where it lands, closed without code
+
+Decision 226 left one thing: a carry-over whose size depends on the condition it is carried into,
+which would mean a term per ordered pair of conditions rather than one per preceding condition.
+Built as a measurement and not kept.
+
+The design says why before the estimates do. Twenty subjects over five conditions is 100 rows. The
+model without pair terms has 29 columns and rank 29. Adding the 20 pair terms that any subject
+actually meets gives 49 columns and **rank 44**: five short, which is the number of conditions.
+The pair terms landing in a condition add up to that condition's own column, so the condition
+effect and the pair terms are not separable in any crossover of this shape. A least-squares
+routine does not refuse that; it returns the minimum-norm answer, which splits the effect between
+collinear columns.
+
+Which is exactly what the measurement shows, as the mean over twelve cohorts against a planted
+condition effect of 1.00:
+
+| planted carry-over | one term per preceding condition | a term per pair |
+| --- | --- | --- |
+| none | 1.001 (spread 0.100) | 0.904 (spread 0.176) |
+| 0.8 into every condition | 1.001 | 0.904 |
+| nothing, except 1.6 landing in one condition | 1.078 | 0.904 |
+| 0.4 everywhere, 1.2 more landing in one | 1.059 | 0.904 |
+
+The pair model reads 0.904 whatever is planted, including when nothing is, with nearly double the
+spread. It is not a worse estimator of the carry-over; it is not an estimator of the condition at
+all. The simple term, meanwhile, overstates the condition by 6 to 8 per cent where the carry-over
+really does depend on where it lands — a bias worth naming in the limitations, which already say
+this is not modelled, and far better than a number that looks fitted and is half arbitrary.
+
+What would answer it is a design, not a model: replicate each ordered pair across subjects, which
+means more periods than a study of this kind usually runs.
+
+## 228. The spread test holds a categorical covariate still
+
+The notes said for two days that adjusting a spread for a covariate was a question about what a
+difference in spread would mean rather than a missing method. Half of that was right and half was
+an excuse. A covariate held by different shares of each group does not change how spread either
+group is; it moves **where** its samples sit, and samples sitting away from a pooled group centre
+read as spread. That is not a question of meaning, it is a confound, and PERMDISP already had the
+machinery to hold it still because a paired design needs the same thing.
+
+`dispersion(..., strata=, cell_centres=)`: labels are drawn within the covariate's levels, and
+where every group-and-level cell holds at least `LEAST_IN_A_CELL = 3` samples, each sample's
+distance is measured to the centre of its own cell rather than its group's. A cell of two sits
+either side of its own middle and reads as no spread at all, which is why there is a floor and why
+a run below it keeps the group's centre and says so. The engine stratifies an unpaired run by its
+categorical covariates; a paired run already draws within subjects, which holds a covariate of
+theirs still as well as stratifying would, and the two cannot both be done, so `dispersion` raises
+rather than choosing.
+
+Measured on generated cohorts of 60 samples with **nothing planted** and the covariate moving where
+samples sit, 40 cohorts a row:
+
+| covariate | free draw, group centres | drawn within it | and a centre per cell |
+| --- | --- | --- | --- |
+| balanced | 0/24 called | 0/24 | — |
+| 0.9 against 0.1 | 6/40 | 1/40 | 1/40 |
+| 0.95 against 0.05 | 9/40 | 3/40 | 2/40 |
+
+End to end through the engine, on cohorts where a batch lifts half the taxa and is held by 0.95 of
+one condition: **5 of 24 runs called a difference in spread where nothing differed, and none did
+once the batch was held still.**
+
+The cost is real and is stated rather than buried. Where the covariate is balanced, holding it
+still costs nothing: a mild planted difference was called 35 times in 40 free and 38 held. Where it
+is unbalanced 0.9 to 0.1, the same planted difference was called 37 times free and 27 held — but
+part of that 37 is the confound being counted as the finding, and what is left after stratifying is
+genuinely less to compare, because most of the group contrast now sits inside strata holding few
+samples. A covariate that nearly determines the group leaves little to say about spread, and the
+report says that rather than implying the setting settled it.
+
+Not done, and not an oversight: a **numeric** covariate cannot be stratified. Cutting it into bins
+to make strata would invent a shape for it, so a run with numeric covariates alone keeps a free
+draw, and `adjusted_for` is empty, which is how a reader can tell.
+
+## 229. The spread gets a picture
+
+Decision 228 changed what the spread test measures, and the run still only quoted two numbers for
+it. A reader cannot tell a group genuinely more spread from a group holding three outliers, and
+after 228 they cannot see whether a covariate was doing the work either. `group_spread` in
+nexus/figures/specs.py draws every sample's distance to the centre it was tested against, one band
+per group, with the group's mean as a black tick: the same shape as the diversity figure, because
+the question has the same shape.
+
+`Dispersion.samples` carries those distances, which the result did not hold before — the means
+alone cannot be drawn. They come free: the test already computes them for its statistic, so
+`dispersion` returns them rather than throwing them away. Nothing is sampled; the test itself only
+runs up to 1,500 samples.
+
+Where a covariate is held still the points are coloured by its level, which is the one thing worth
+asking of this picture that the axis does not answer: whether one level sits further out than the
+other. Where none is, the colour would only repeat the x axis, so it is by group with the legend
+dropped. Rendered both ways and looked at.
+
+The note says what the picture leaves out: the distances are on the real axes of the ordination, so
+a cohort whose dissimilarity sits partly on imaginary axes has some of its spread missing from the
+drawing even when the test kept it.
+
+## 230. A microscope's own file read for its scale, beside images that lost it
+
+The imaging notes said a vendor format "has to be exported first", which is true and was being
+treated as the end of the matter. The export is the problem: a CZI knows its pixel size, and the
+TIFFs people export from it usually do not, so the measurements come out in pixels and someone
+types a number into a metadata column from memory.
+
+Two pieces. `_from_czi` in nexus/datasets/imagescale.py reads the pixel size out of a CZI without
+reading a pixel: the file's own segment states where the metadata segment starts, that segment
+holds XML, and `Scaling/Items/Distance[@Id="X"]/Value` is a length in metres. It is about sixty
+lines of `struct.unpack` against the published ZISRAW layout, and it needs no new dependency —
+`czifile` would have brought `imagecodecs` with it, which is a decoder for pixels this never
+reads.
+
+Second, the new file role `scale_source`: one vendor file registered beside a gallery, at most
+one, like a flat field. An image that states no scale of its own takes the sidecar's; an image
+that states one keeps it, and a disagreement over 1% is warned about by name and number. The
+metadata column still beats both, because a person wrote it for this dataset.
+
+**What this is not**: it has been checked against files written byte for byte to the published
+layout, not against a file off a microscope. Nobody here has one. So the reader refuses rather
+than guesses at every step — a metadata segment that is not where the file says, a size it cannot
+read, a value that is not a number, and a pixel outside 0.1 nm to 1 mm, which is the guard against
+a writer that put metres where micrometres were expected and would otherwise multiply every
+measurement by a million. A refusal leaves the images exactly as they were.
+
+ND2 and LIF are not read. Their layouts are not published in the same way, and a second format
+guessed at is a second way to carry a wrong number into a measurement.
+
+## 231. A strand's partner in another chain
+
+Decision 211 judged a stated strand on whether another strand of **the same chain** runs beside it
+in register, and said in its own warning that a strand commonly pairs with one in another chain
+and only one chain was read. The second half was not true of the data, only of the code: the
+loader has always returned every chain of a file, and the check simply never looked at the
+siblings.
+
+`unpaired_strands(chain, neighbours)` now tries the other chains of the same structure after its
+own, and returns how many strands found their partner only next door. `_in_register` takes two
+arrays of coordinates instead of one array and two spans, which is what let a strand be compared
+with one that is not in its own chain at all. The engine groups the chains it kept by structure
+and hands each one its siblings.
+
+Measuring it needed a two-chain file, so the generator learned to write one:
+`split_members` writes a member's coordinates as chains A and B, cut between two elements, with
+the sheet records naming both chains the way a deposited sheet spanning two chains does. Nothing
+about the shape changes, which is the point — the same hairpin is read twice, once whole and once
+cut in half.
+
+Over six families, each written both ways, the twelve split chains hold **7 strands that look
+lone when their own chain is read alone, 6 of which are one half of a hairpin whose other half is
+now the sibling's first strand**. One is genuinely unpaired. The whole chains are unchanged, which
+is the regression this had to avoid: with no neighbours the answer is what decision 211 gave.
+
+A run now says both things, because they mean different things: a strand pairing with nothing
+anywhere in its structure is a stretch to look at, and a strand pairing across chains is an
+ordinary sheet that a chain read on its own would have called lone. What is still true, and still
+said, is that a sheet can be completed by a chain the dataset does not hold.
+
+
+## 232. The break search's bound, on clocks that are not exponential
+
+Decision 203 checked the analytic break p-value deep into its tail and ended by naming what it
+had not tried: exponential times with independent censoring is the null the formula assumes, not
+every null a cohort could be. Five others, 3,000 cohorts of 200 people each, against the same
+exponential baseline:
+
+| null | simulated 0.10 | 0.05 | 0.02 | 0.01 |
+| --- | --- | --- | --- | --- |
+| exponential times | 0.194 | 0.114 | 0.058 | 0.042 |
+| a hazard climbing with the clock (Weibull, shape 2.5) | 0.196 | 0.117 | 0.057 | 0.030 |
+| a hazard falling with it (shape 0.6) | 0.198 | 0.112 | 0.052 | 0.029 |
+| two kinds of person, fast and slow, in equal numbers | 0.203 | 0.113 | 0.053 | 0.030 |
+| censoring leaning on the predictor | 0.199 | 0.124 | 0.051 | 0.027 |
+| times recorded to the nearest month | **0.321** | **0.198** | **0.104** | **0.074** |
+
+Every figure is the formula read at the statistic where that null's own simulated tail sits, so
+the bound holds everywhere it was tried, by two to four times.
+
+Two things worth taking from it. The **shape of the hazard barely matters**: climbing, falling and
+a mixture of two populations all land within a few thousandths of the exponential row, which is
+what a statistic built on a score process ought to do and had not been checked. And **coarse
+recording makes the test markedly more conservative** — times rounded to the nearest month put
+the formula at 0.32 where the simulation says 0.10, because tied event times collapse the
+candidate grid the search chooses from and the statistic it reaches is smaller. That is safe but
+not free: a real change in a cohort recorded by the month is likelier to be missed than one
+recorded by the day, and the config now says so.
+
+Still not tried: a predictor that itself drifts with the clock. That is not a null in the usual
+sense, since the model is then wrong rather than the effect absent, and decision 164 already has
+the warning for it.
+
+## 233. A file that holds its channels and its moments in one stack
+
+A multi-channel time lapse is written as one stack of plain pages: every moment of the first
+channel, then every moment of the second. Until now NEXUS could read channels against depths
+(decision 159) but not channels against moments, and the difference was not a missing feature so
+much as a wrong answer waiting to happen: nothing in the manifest said the two axes were there,
+`read_planes` handed the tracker all sixteen pages of an eight-moment two-channel file, and every
+object was followed twice, once in each stain, with each run cut in half where the stack steps
+from the last moment of one channel to the first moment of the next.
+
+Measured on three generated lapses of ten discs in three fields, against the planted tracks:
+every plane read as a frame reports **70, 72 and 66 tracks against 36, 37 and 38 planted**, while
+the moments of one channel report **37, 37 and 38**. The median step reads 3.87 against 3.81 and
+the straightness 0.96 against 0.98, so the measurements look entirely reasonable either way. The
+count is the only thing that gives it away, and only against a planted answer. That contrast is
+the test.
+
+`Imaging.moments_per_channel` states how many moments each channel holds, `plane_order` says which
+axis runs first as it already did for depths, and `time_index` says which moment the still
+measurements describe. The moments are not flattened and cannot be: a mean of a moving object is a
+smear, which the manifest has refused since decision 133. So the loader reads the channels of the
+stated moment and nothing else, and object tracking reads every moment of the channel the run
+segments on, which `ImagingResult.frames_channel` records and the report names in words.
+
+Four things are refused rather than guessed at: depths and moments stated together (three axes in
+one stack, which nothing here reads), `moments_per_channel` without `planes_are: channel`, a lapse
+with no `time_index`, and a projection beside it, since the channels of one moment are read as
+channels and there is nothing left to flatten. A `time_index` past the end of the file is refused
+by name.
+
+The generator writes one with `interleaved_stain`, which records the stain as a channel of its own
+at every moment rather than as a colour plane. Not checked against a file off a microscope, like
+the CZI reader of decision 230: what is checked is the layout, and the arithmetic that follows it.
+
+## 234. decontam's combined score, closed without code
+
+decontam offers four ways to use its two pieces of evidence: the prevalence test against the
+blanks, the frequency test against the DNA concentration, either of them, or both together
+(Fisher's method over the two p-values). NEXUS reports the two separately, and decision 138 gave
+an argument for that rather than a measurement: they fail in different ways. Here is the
+measurement.
+
+What was missing to make it fair was a contaminant that reaches only some of the cohort. The
+generator planted the kit in every sample, which is what a reagent gives, and the prevalence test
+can see nothing there — so any comparison was between one working screen and one blind one.
+`SyntheticMicrobiomeConfig.contaminated_share` now lands the contamination in that fraction of the
+samples, drawn at random, as handling does.
+
+Eight cohorts of 80 samples and 150 taxa a row, five planted contaminants each, p below 0.1,
+reading **found of 40 / falsely called**:
+
+| lands in | prevalence | frequency | either | combined | both | share of reads |
+| --- | --- | --- | --- | --- | --- | --- |
+| every sample | 0 | 31 | 31 | 31 | 0 | **40 / 0** |
+| 70% | 1 | 19 | 19 | 15 | 1 | **40 / 0** |
+| 50% | 7 | 10 | **12** | 11 | 5 | **40 / 0** |
+| 30% | 11 | 1 | 11 | 9 | 1 | **40 / 0** |
+
+Three things come out of it. The two screens genuinely do swap places: the frequency test carries
+a reagent contaminant and loses a sporadic one, and the prevalence test the other way round, which
+is the argument for having both. **The combined score is never the best rule** — at every level
+the plain minimum of the two matches or beats it, because Fisher's method spends half its weight
+on whichever screen is blind in that regime. Requiring both is worse again, and at the one regime
+that matters most, reagent contamination, it finds nothing at all.
+
+The third is the one worth remembering: the **share of the reads**, which is not a decontam test
+and not a p-value, finds every planted contaminant at every level with no false call among 1,160
+chances. It is in the engine already, beside the two scores. So the honest handling is what is
+there: report the pieces of evidence separately and let a reader see which one is speaking. A
+single fused number would have hidden exactly the regime it came from.
+
+Not claimed: the share of the reads is this clean because the generator's blanks hold the
+contaminants and nothing else, which is what a blank should hold and is not what every real blank
+holds. Against a real study's controls the ranking of these rules could differ.
+
+## 235. A picture of the contamination screen
+
+Decision 234's measurement said the share of a blank's reads finds every planted contaminant where
+the two published tests each find some, and the obvious next question is whether that holds on a
+reader's own study rather than on this generator. Nothing in the run let them check: the result
+carried the taxa that were flagged and nothing about the taxa that were not, so there was no way
+to see how far apart the two sit.
+
+`MicrobiomeResult.contamination_screen` now carries every taxon the blanks could score, flagged or
+not, up to 2,000 of them, and `contamination_screen` in `nexus/figures/specs.py` draws each one's
+share of a blank against its share of a sample on logarithmic axes, with equal shares as a dashed
+line. A contaminant sits above that line whether it is in every sample or in a few, which is the
+property the prevalence test does not have. **43 figures.**
+
+A taxon in neither the samples nor the blanks is drawn at the screen's own floor of 1e-06, because
+a logarithmic axis cannot place a zero. That is labelled on the figure rather than quietly done.
+
+Found by rendering, as usual: a logarithmic axis draws a gridline at every minor tick, so six
+decades came out as a grey mesh with the points lost in it. One line a decade, passed as explicit
+axis values.
+
+## 236. The comparison against a featureless model needed a margin
+
+Four of the day's null sweeps turned up the same thing: with the activity shuffled, so that nothing
+about a compound's structure relates to it, one permutation in twelve was reported as a model that
+had learnt something. Chasing it down, the run scored −0.006 where a model with no features at all
+scored −0.024. Both are below zero, which in r² means worse than predicting the training mean, and
+the engine called the difference between them a finding.
+
+The rule was `mean > baseline` with no margin, beside `mean > max(shuffled) + 0.05` for the shuffle
+comparison, which does have one. The two now share `CLEARLY_BETTER = 0.05` in the activity engine.
+
+What it costs: nothing measurable. On a planted cohort the model scores 0.557 against a baseline of
+−0.267, and on the classification task 0.984 against 0.500, so the margin is nowhere near the real
+findings. The permutation that used to claim one no longer does, and that cohort is now a test.
+
+Worth saying plainly, because it is the reason the fault lived this long: the flag was only ever
+checked on a target with a real relationship and on one shuffled cohort that failed both
+comparisons. It took sweeping the settings against many null cohorts to find a cohort that failed
+one comparison and squeaked past the other.
+
+## 237. Every refusal a config promises is now run once
+
+A branch-coverage pass over the whole suite (1,504 tests, 94 per cent of branches) showed 27 lines
+in the config validators that no test ever reached. All but one were `raise` statements: refusals
+the configs promise and nothing checked. A refusal nobody runs can be broken by an edit and stay
+broken, which is the same class of fault as decision 220's dropped branch — the configs are simply
+accepted and the engine does something nobody asked for.
+
+`tests/unit/test_refusals.py` now runs each of them once, as a table per config: the activity
+engine's featureless request, the biomarker engine's repeated models and covariates, the imaging
+engine's half-named group comparison, one-channel bleed matrix and plane projection without a plane,
+the microbiome engine's condition order and covariate and factor and gradient clashes, and the
+survival engine's repeated competing values, breaks, groups and time-varying covariates. Four
+manifest-level refusals went into `tests/unit/test_manifest.py`, where the manifest tests already
+live: a structure set holding a file that is not a structure, a gallery carrying a measurement
+block, a non-gallery carrying an imaging block, and a microbiome table whose scale is not counts.
+
+**One of the 27 was unreachable.** The multi-channel time lapse added in decision 233 refused a
+projection beside it, but the general rule a few lines above — planes that are channels are not
+flattened by a projection — always fires first, because a lapse cannot also carry depths. The
+specific refusal is deleted and the general one, which says the right thing anyway, now speaks for
+both. Decision 233's claim that a projection is refused still holds; it is refused somewhere else.
+
+## 238. A legend says only what the picture holds
+
+Decision 224 narrowed one figure's colour scale so that a run where nothing shrank was not offered
+a colour for shrinking. The same fault was in five more, and it was found by asking every figure
+the question at once: for each colour scale with a written-out domain, are all of those names
+actually in the data behind the picture?
+
+Five were offering a colour nothing used. The survival assumption plot offered "no, the ratio
+moved" where nothing moved; the sample quality plot offered "unusual profile" where every sample
+was ordinary; the compound property space offered one, two and three rule-of-five violations where
+everything passed; the activity fit offered "outside it" where every compound was inside the
+domain; and the differential taxa plot offered "reported in blank controls" where there were no
+blanks. A colour for a state that did not happen reads as a state nobody noticed.
+
+`_shown(domain, colours, values, field)` in `nexus/figures/specs.py` keeps the pairs whose name
+appears in the rows and drops the rest, so a category keeps its own colour wherever it appears and
+the legend shrinks to what is drawn. With no rows at all it keeps everything, because an empty
+picture is not evidence that a state is impossible.
+
+The check that found it is worth keeping as a habit rather than a test: walk a figure's spec for
+colour scales with a listed domain, and compare that domain against the distinct values of the
+field in `data.values`. It runs over every figure of every finished run in a few seconds.
+
+## 239. A picture of the design, not only a number for it
+
+The quality block has carried Cramér's V between batch and group since the biomarker engine
+landed, and the run warns above 0.6. A number between 0 and 1 is a poor way to say "batch 1 is
+your controls and batch 2 is your cases", which is what a reader needs to see before believing
+anything the run reports.
+
+`group_balance` draws one bar per batch, stacked by group, with the association in the subtitle.
+It needs `QualityReport.group_batch_counts`, a crosstab of batch against the named group, **zero
+cells kept** — a batch holding none of one group is exactly the thing worth seeing. It is offered
+between `feature_distributions` and `sample_quality` for a discovery run, and only where two or
+more batches are named. **44 figures.**
+
+The old next-steps line asked for a fourth ring chart "where a cohort's samples fall between groups
+and batches" and answered itself: a stacked bar answers it better than an angle. That is what this
+is; the line is struck.
+
+Three drawing choices, each from looking at it rendered. The bars get one step of width each
+(56 px) rather than the container, because three batches across a page are slabs. The band padding
+is set, or the bars touch and read as a histogram of a continuous thing. And the top of the scale
+is pushed past the tallest bar by 8 per cent, because a whole-number tick step nices the domain to
+the tallest bar exactly and draws it flush against the frame, which reads as a bar cut off.
+
+## 240. Who may reach what, checked route by route
+
+The access tests covered seven endpoints by name for the no-key case and a handful of project
+grants. There are 41 routes. The same reading that found the untested refusals (decision 237) asked
+the same question here: which doors has nobody tried?
+
+Two tests now answer it. The first walks **the app's own route table** — every path and method in
+its OpenAPI document, with path parameters filled in — and asserts each one answers 401 with no
+key, except the two probes. Walking the table rather than listing paths means a route added later
+is covered without anyone remembering to add it here, and the assertion is that authentication
+comes first: a caller with no key must not learn whether what they asked for exists, and must not
+have their body validated either. 39 pairs of route and method pass it.
+
+The second makes a project, two runs and a note, then tries every door into them with a writer key
+that has no grant to that project: the run, its results, report, figures, a single figure, a table,
+its entities, its export, a rerun, the note, the note's history, an edit and a delete, and the
+comparison, comparison export and study routes. All 15 are refused with 403, which is what the
+engine notes have claimed since the entity index landed and what nothing checked in one place.
+
+**Nothing was found open.** Two shapes of bounded answer were, and are now pinned because they
+differ: asking for the notes of a run you cannot see comes back empty, while asking for the runs of
+a project you cannot see is refused outright. Neither says whether the thing exists, which is the
+property that matters; left as they are rather than churning the API for symmetry.
+
+## 241. Two figures that were legible in the spec and not on the page
+
+Found by rendering all 41 demo figures and going through them by eye, which is the only check
+that has ever caught a fault of this kind.
+
+`cluster_tree` drew its leaves as filled points in the pale grey used for a compound that joined
+no cluster, at size 36 on a white panel. The thirty compounds on their own were effectively
+invisible while the legend promised the category. They are now outlined in the ink colour at 0.6
+units, which makes every leaf findable without changing what the colour means.
+
+`survival_curves` took its legend from the layer stack, and the band underneath each curve is
+drawn at 0.14 opacity, so the swatches came out as pale squares to be matched against solid
+lines. Suppressing the legend on the band and the censoring ticks removed it altogether, because
+the line layer inherits its colour from the shared encoding and contributes nothing of its own.
+The fix is on the shared legend instead: `symbolOpacity` 1 with a stroke symbol, so the swatch is
+a line segment in the line's own colour.
+
+Both are now pinned by unit tests, since nothing else would notice either coming back.
+
+## 242. A map of distances is drawn to the data's own shape, not the container's
+
+The ordination, the distance map and the two projections put two axes in the same units and then
+tell the reader, in the note, that only the distances between points mean anything. Every one of
+them was drawn `width: "container"` with a fixed height of 320, so the panel stretched one axis
+against the other by whatever the screen happened to be. In the demo cohort the microbiome
+ordination came out 1.4 times wider per unit than it was tall, which inflates the separation
+along axis 1 — the axis a reader is most likely to take as the finding.
+
+`_isometric(spec, values, across, up)` now gives those four figures a fixed 640-pixel width, a
+height that matches the data's own aspect, and explicit domains with a 6% margin. A very flat
+cloud shows more of its short axis rather than being squashed into a letterbox (floor 200
+pixels), and a very tall one widens instead of running off the page (ceiling 520).
+
+The cost is that these four stop filling their container. That is the right way round: a bar
+chart can be any width without lying, and a map of distances cannot. A unit test pins pixels per
+unit equal on both axes to within a hundredth.
+
+## 243. Three more things the rendered figures showed and the specifications did not
+
+The volcano drew its false discovery line from the smallest fold change to the largest, so the
+line stopped short of both edges of the panel. A threshold holds everywhere, and one that stops
+reads as one that only applies where it was drawn. It is a rule across the panel now, by the
+`x: {"value": 0}` / `x2: {"value": "width"}` pattern that `diversity` already needed.
+
+The volcano also wrote every name at the same offset above its point, so two features with
+nearly the same q-value had their names on top of each other — which is exactly the pair a
+reader most wants to tell apart. Names now alternate above and below by rank in q, which pulls
+neighbours apart without moving any point. It is deterministic, so the same run draws the same
+picture. That adds an `Under` column to the figure's exported rows, as `Label` already does.
+
+`substitution_effects` left its x domain to Vega, which fits the data exactly, so the widest
+standard-deviation rule ended on the frame line and read as one that had run off the edge. The
+new `_roomy` helper gives a quantitative domain 5% of its own span at each end. This is the same
+fault decision 239 found at the top of a bar chart; `_roomy` is where any further case should go.
+
+## 244. A diagonal that is not at 45 degrees is not a line of agreement
+
+Decision 242 fixed the maps whose two axes hold the same units. The same reasoning reaches
+further: any figure with a diagonal reference line is asking the reader to compare a distance up
+against a distance across, and all three of ours were drawn `width: "container"` with a height of
+320, so the line came out at roughly 24 degrees.
+
+`activity_fit` was the worst of them, because its line is labelled a perfect prediction and the
+whole figure is about distance from it. It now shares one domain between measured and predicted
+and is drawn square, which also makes visible what was hidden before: the predictions span less
+than the measurements, so the cloud is flatter than the line. That is the honest picture of an r2
+of 0.395. `roc_curve` and `calibration` are drawn square too, so the chance line is at 45 degrees
+and the area under the curve can be read as an area.
+
+`differential_taxa` gained a `_roomy` domain for the same reason `substitution_effects` did: its
+bars run both ways from zero, so neither end is anchored and the longest one landed on the frame.
+
+## 245. Points drawn half outside their panel, and a figure in the wrong palette
+
+`hazard_over_time` draws a point per event, and a point sits on its value rather than beside it,
+so the earliest event and the lowest residual were cut in half by the frame. Both axes of its
+facet now carry 8 pixels of scale padding. The clipped points were not a small number in this
+cohort: one residual at 54 months was invisible as a point and read as a smudge on the axis.
+
+`feature_distributions` was drawn in `palette.MANY`, the blue and orange reserved for the
+many-cluster case, so the same two groups were teal and amber in every other figure of the
+report and blue and orange in this one. It uses `_range_for` now, like the rest. Its colour
+domain was also in the data's own order while its x axis was alphabetical, which put case on the
+left and case second in the legend; sorting the domain fixes both at once and, by accident of
+the usual group names, makes case teal here as it is in the survival curves.
+
+Its subtitle also ran two sentences together, because the scale description it quotes does not
+end in a full stop and nothing added one.
+
+## 246. A stacked histogram is not two distributions
+
+`object_sizes` drew both groups as one stack. The lower group reads fine; the upper one does
+not, because each of its bars starts where the lower group's ended, so its outline is the sum of
+two distributions rather than its own shape. In the demo cohort that hid the thing the figure
+exists to show, which is whether the objects in one group are larger.
+
+The obvious fix does not work: `xOffset` needs a band scale and this axis is binned, so asking
+for it silently leaves the bars on top of one another at 0.75 opacity, which is worse — the
+overlap reads as a third category. Each group gets a panel instead, sharing both scales, so the
+two are read off the same ruler with their own baselines. The note says so in words.
+
+Two things learnt in passing. A facet child left at `width: "container"` makes Vega ignore the
+facet's `columns`, so a facet child here gets a width of its own. And `object_sizes` was picking
+its group colours by the order the objects happened to arrive in, with no domain named; it is
+sorted and named now, as `feature_distributions` was in decision 245.
+
+## 247. A log axis niced to whole decades can bury the whole measurement
+
+`image_quality` plots focus against signal to noise over the images of a set, and its subtitle
+says plainly that neither has an absolute scale, so the figure is only about which images of
+this set are worse than which. The focus axis is logarithmic, and a log scale nices its domain
+out to whole powers of ten. In the demo set the focus runs from 0.00235 to 0.00251, so the panel
+spanned 0.001 to 0.01 and every image sat in one vertical line a few pixels wide. The only thing
+the figure was for was invisible.
+
+`nice: False` with pixel padding instead. The same set now shows what it had to say: focus and
+signal to noise trade off against each other, and the case images are the sharper and noisier
+ones. Its lowest point was also drawn half outside the frame, which the padding fixes, and its
+group colours were taken in the order the images arrived rather than from a named domain.
+
+Worth remembering beside decision 235's log-gridline note: on a log axis, check the domain as
+well as the ticks, because `nice` is on by default and a set inside one decade loses everything.
+
+## 248. The network pictures counted groups that were not in them
+
+`_network` sized its colour range from every group the run found, not from the groups whose
+nodes are actually drawn. In the demo compound set five scaffolds exist and two of them hold a
+pair above the similarity threshold, so a picture of four points was given the eight-colour
+Okabe and Ito scheme and came out blue and orange while the rest of the report was teal and
+amber. The same figure named no colour domain at all, so which scaffold got which colour
+depended on the order the nodes happened to arrive in.
+
+Both now come from the drawn nodes, sorted by `_cluster_order` as the distance map already does.
+This is decision 238's rule one level up: there the fault was a legend entry nothing used, here
+it was the whole scheme being chosen for things that are not in the picture.
+
+The three networks also all labelled their legend "Group" while their entries read "scaffold 3"
+and "cluster 1". `_network` takes a `group_name` now: Scaffold, Cluster, and for the literature
+network, which splits terms into rising and steady, "Over the years".
+
+## 249. A histogram of one value, and a legend arguing with its own entries
+
+`sequence_lengths` drew a histogram of a set in which every sequence is 150 residues. One bin
+covering the whole domain is a solid rectangle of teal filling the panel, which looks like a
+rendering fault and says nothing. It draws nothing now when the shortest and longest sequence
+are the same length; the lengths are in the run's own table either way, and a set with no spread
+has no distribution to show.
+
+The structure comparison's map was titled "Fold" and labelled its points "Cluster 1", "Cluster
+2" and "Own fold", so one picture used two words for one thing. The engine says Fold throughout
+now, which also agrees with the lone structures it already called "Own fold".
+
+## 250. A group keeps its colour across a report
+
+Six colour scales were still written `{"range": [ACCENT, CONTRAST, MUTED]}` with no domain, so
+Vega handed the colours out in whatever order the rows happened to arrive in. A reader going
+through one run's figures could find the case group teal in the ordination and amber in the
+diversity plot, with nothing to warn them. `_named(values, field)` builds the domain from the
+rows, sorted by `_cluster_order` so batch 10 follows batch 9, and takes only as many colours as
+there are groups. It is now on the projection, the ordination, the diversity plots and the
+sample-quality panel, beside the figures that already had it.
+
+Two more from the same pass. The diversity figure titled itself from the result's own field
+name, so one of them read "Observed_taxa diversity by group" with the underscore in it;
+`_said` does what the name needed. And it had no scale padding, so the highest and lowest
+samples were drawn half outside the frame, as the Schoenfeld panels were in decision 245.
+
+The precision-recall curve is drawn square, for the reason the ROC curve beside it is: two
+pictures of the same model over the same 0 to 1, at two different shapes, read as two different
+kinds of thing.
+
+## 251. The synthetic protein families are all one length, which is why a figure had nothing to draw
+
+Decision 249 stopped `sequence_lengths` drawing a histogram of a set with no spread. That was
+the right call for the picture, but it left the demonstration without the figure, and the reason
+was the generator rather than the figure: `generate_proteins` mutated every member of a family
+at a fixed length, so twenty sequences were all exactly 150 residues. Real families differ by
+insertions and deletions, and the figure's own subtitle warns that a local alignment between
+sequences of very different length scores well on a short shared stretch — a warning this data
+could never trigger.
+
+`SyntheticProteinConfig.length_spread` draws each member's length around the family's and trims
+or extends it. It defaults to 0 and nothing is drawn from the generator when it is 0, so every
+cohort made before this is byte for byte what it was; a test pins that both ways. The demo asks
+for 25, and its sequences now run 126 to 213 residues with a median of 159.
+
+Both count histograms also offered half a sequence and half an object on their axes, which
+`tickMinStep: 1` settles.
+
+## 252. The same pass over the written reports, which nobody had read end to end either
+
+Reading all 41 figures found twenty faults, so the reports got the same treatment: all ten that
+`nexus demo` writes, dumped to disk and read line by line. Six faults, none of them wrong
+arithmetic, all of them a sentence that misleads the person reading it.
+
+A model with one term said "Over all 1 terms together", and the hazard figure's subtitle said
+the same. `many(count, thing, plural="")` in `nexus/engines/reporting.py` is the general fix for
+a count beside a noun; `_over` in the survival engine handles this one, because "together" is
+wrong for a single term whatever the plural does.
+
+Seventeen lines across five reports ended in a bare colon, because a setting holding an empty
+list rendered as nothing after the `-`. A setting that holds nothing now says `none`. Zero still
+prints as `0`: zero is a setting, not an absence.
+
+The imaging report said eight measures differed where two did, counting the comparisons instead
+of the ones that passed, and its table was in whatever order the measures were defined in, so
+the two that passed were the first and the fourth rows with nothing marking them. The table is
+sorted by q now and the sentence says so. The measure-differences figure's note no longer
+hardcodes "eight" either.
+
+The survival report wrote `None.` for an empty warnings list where the other seven engines write
+`- None` through `bullets()`. A study report concatenates engine reports, so that difference was
+visible in one document.
+
+## 253. The terminal tool's own help, which is the only description of it anybody reads
+
+The same reading applied to `nexus --help` and every command under it. 51 of 79 arguments carried
+no help at all, so `nexus synth --help` listed `--features` and `--subjects` and said nothing
+about what either counts, and the positional `output` was never described anywhere. Every
+argument has a line now, and each command repeats its one-line summary as a description, so the
+help of a single command stands on its own instead of only making sense in the top-level list.
+
+`--length-spread` was missing from `synth-proteins` as well: decision 251 added it to the
+generator and to the demonstration, but a person at the terminal could not ask for it.
+
+The test walks the parser rather than listing the commands, as decision 240's API sweep walks the
+OpenAPI document, so a command added later is covered without anyone remembering this. It fails
+on the parser as it stood before this change, which is how I know it is checking something.
+
+## 254. A page size the route answers 422 to, and 34 filters that said nothing
+
+Reading the API's own documentation the way the reports and the command help were read. Every
+route had a summary or a docstring already, but 34 query parameters had no description at all,
+so the OpenAPI document listed `?modality`, `?since` and `?project_notes_only` as bare names. They
+are written now, mostly from the sentence the route's docstring already carried.
+
+The reading also found a contract that contradicts itself. `Limit` is declared as
+`Query(ge=1, le=100)`, and two routes default to 200: the activity feed, which a watching page
+wants in one go, and a run's entities. FastAPI does not check a default against its own
+constraints, so both routes answered a caller who asked for 200 with a 422 while handing 200 rows
+to a caller who asked for nothing. Those two take `WideLimit`, capped at 200, rather than keeping a
+hundred-row ceiling they default straight past; nothing that worked before stops working.
+
+Both tests walk the OpenAPI document. The page-size one asks of every parameter at once whether
+its default is a value it accepts, which is the sort of question worth asking in one place rather
+than route by route.
+
+## 255. The settings a person fills in, 79 of which said nothing
+
+`SurvivalConfig` describes all 25 of its fields. The other eighteen configuration schemas between
+them had 79 fields with no description at all, so the API's own documentation offered
+`permutations`, `dispersion` and `affected_taxa` as bare names with a range and no meaning. These
+are what somebody types to ask for a run, and a misread setting is a wrong answer rather than an
+error, so they are the last place in the project that should be guessing games.
+
+All 79 are written now, in the voice the survival config already used: what the setting does, in
+the units it is in, and for a seed, that the same one gives the same answer. Reading each one
+against its use also caught a description I had written wrongly a minute earlier —
+`max_objects_per_image` sounded like a refusal, and what it really does is keep the largest
+objects and warn that the image hit the limit.
+
+The test walks the package for classes whose name ends in `Config`, so an engine added later is
+covered. It deliberately does not swallow an import error: a module of this package that will not
+import is worth failing on.
+
+## 256. Seventeen terms of twenty rising, in a corpus where nothing rose
+
+The option sweeps of decision 236 covered the four engines that call a finding with a p-value.
+The literature engine makes a claim of its own that no p-value guards: a term is reported as
+rising when its share of the records went up by at least five percentage points from the split
+year. A share taken over thirty records moves five points when one record moves.
+
+Measured, on corpora whose years are drawn independently of their words, so that nothing is truly
+rising: **60 records, a median of 17 terms reported rising out of a vocabulary of 20**; 120
+records, 11; 300 records, 7 or 8; 800 records, 1 or 2. The report called this list "Terms that
+rose", and at a plausible corpus size it was a list of almost every term in it.
+
+A term is now reported as rising only if the change is at least five points **and** its records
+before and after the split differ by more than the counts alone would give: Fisher's exact test on
+the 2x2, corrected over every term counted, reported at q below 0.05. Both, not either, because
+the change has to be large enough to mean something to a reader as well as unlikely. `TermCount`
+carries the p and q, and the rising table shows the q.
+
+Re-measured on the same null corpora: **0 rising terms at every size** (one cohort of 96 produced
+one). Priced against a planted rise of 80 percentage points: still called in 8 of 8 cohorts at 60,
+120 and 300 records. A moderate planted rise of 40 points is called 3 of 8 at 60 records and 8 of 8
+from 120 up, which is the honest answer — in sixty records a thirty-point move is not
+distinguishable from the counts.
+
+The imaging engine was swept the same way in the same sitting and came out clean: 48 accepted
+combinations of smoothing, background flattening, border exclusion, object parting and flat-field
+estimation, over 6 cohorts with nothing planted, called 20 of 2,304 comparisons at q below 0.05,
+which is under the 5% the correction promises. No combination called more than 2, and all 20 trace
+to one cohort and the shape measures. Nothing to fix there.
+
+## 257. The same-fold warning covered one of the two ways residues are paired
+
+Sweeping the structure engine's thresholds against cohorts of unrelated generated folds, the
+same way the imaging and literature engines were swept. At the defaults nothing is called, which
+is what `test_unrelated_folds_are_not_called_the_same` already pins. Raise `max_rmsd` from 3 to 6
+and sequence pairing calls 2 of 12 reported pairs the same fold; structural pairing calls some in
+every one of the 48 combinations tried.
+
+The engine already says the right thing about this — a warning that the 0.5 threshold was
+calibrated on whole domains and that at this length part of one chain superposes onto part of
+another without the folds being related. It only said it for `pairing="structure"`. The threshold
+it is about is the TM-score, which both pairings are judged on, so it is said for both now.
+
+The thresholds themselves are unchanged. 0.5 is the published convention and the engine applies
+it correctly; moving it to suit a generator would be fitting the measurement to the data.
+
+What the sweep really measured is the generator, and it is worth writing down: the TM-score of an
+unrelated pair does not fall as these chains get longer. 48 residues gives a median of 0.33 and
+168 residues 0.43, with 11 to 17 per cent of unrelated pairs at or above 0.5 at every length,
+because every fold is built from the same kind of straight segment. Real unrelated proteins sit
+near 0.17 and fall with length. So this generator is a weak null for fold identity, and a test
+that leans on it is pinning the default thresholds rather than the discrimination.
+
+## 258. A column headed "Agrees" that was answering a different question
+
+The activity engine reports what a single substitution did to the measured activity, and marked
+each substitution consistent when `abs(mean_change) > sd_change`. The field's description said
+"so the pairs agree in direction" and the property's docstring said "Every pair moved the same
+way". Neither is what that arithmetic asks. Three pairs rising by 0.1, 0.1 and 3.0 all moved the
+same way and are not called consistent; two rising by 2.0 and 2.2 beside one falling by 0.1 are.
+
+Measured on 840 substitutions taken from shuffled activities, so that nothing connects a structure
+to its number: 62 were called consistent and 51 had all their pairs moving one way, but they are
+not the same 51 — **18 of the 62 held a pair that moved against the mean, and 7 whose pairs all
+agreed were not called**. So nearly a third of the claims in that column were not the claim the
+column promised.
+
+Both questions are worth asking, so both are reported. `Transformation` and `SubstitutionEffect`
+gain `same_direction`, the count of pairs that moved the way the mean did, and the report's table
+carries "Same way" beside a column now headed "Mean over spread", with a sentence saying they are
+different questions and a substitution can pass one and fail the other. The rule itself is
+unchanged: an effect bigger than its own spread is the more useful of the two, it was only
+described as the other.
+
+The same shuffled measurement says the flag is not noise: 62 of 840 substitutions, 7 per cent,
+were called consistent with no structure-activity relationship in the data at all.
+
+## 259. Every yes-or-no a run answers now says what it checked
+
+Decision 258's fault was only findable because the claim had been written down and could be read
+against the code. Twenty-eight boolean fields exist across the result schemas and a dozen of them
+said nothing at all, so there was nothing to read against: `inside_domain`, `outlier`,
+`passes_veber`, `same_scaffold`, `same_fold`, `suspect`, `applied` and three `converged` flags.
+
+Each is written now, from its implementation rather than its name, and each says what the
+threshold is and what the answer does not mean. `same_fold` is "the TM-score reached
+min_tm_score, or where no TM-score could be taken, the RMSD stayed under max_rmsd. A convention
+about a number, not a judgment about the two proteins." `outlier` names Iglewicz and Hoaglin's
+3.5 and says it is a sample to look at, not one to drop. `inside_domain` says the model has seen
+chemistry like this, not that the prediction is right.
+
+The schema sweep from decision 255 covers both now: every configuration field, and every boolean
+in any schema the package defines.
+
+## 260. Seven runs whose figures could no longer be drawn
+
+Counting the figures in the database for the sixth audit pass, seven microbiome runs from the 22nd
+and 23rd of December raised `KeyError: 'test'`. `DiversityComparison.test` was added later with a
+default of "Welch t-test", and a result stored before it exists simply has no such key. The figure
+read `comparison['test']` directly out of the stored dictionary, and the line beside it already
+read `comparison.get('unit', 'sample')`, so the care was there and had been applied to one field
+of the two.
+
+This is not only an old-data problem. The dashboard, the run export and the study archive all draw
+from the stored result, so those seven runs were a server error waiting for somebody to open them.
+
+Read with a default now, with a note saying why. Asked of every field in every engine's result at
+once — drop one key the schema gives a default to, redraw, see what raises — this was the only one:
+the other seven candidates the sweep offered turned out to be required fields whose names happen to
+be defaulted in some other model. All 386 succeeded runs in the development database now draw, 1,289
+figures in total, none failing.
+
+## 261. A permutant carries a linker, and the cut it names is the linker's first residue
+
+Decision 214 measured circular permutations on a generator that only rearranged a parent's
+residues: the two chains held the same atoms in a different order, the old termini were left
+unjoined, and nothing in between belonged to neither half. That is the easy end of the problem. A
+real permutant is made by joining the old termini with a short stretch and cutting elsewhere, so it
+is longer than its parent and carries residues that pair with nothing.
+
+`SyntheticStructureConfig.permutation_linker` (default 0, at most 50) now builds that stretch:
+interior points of a straight line between the old C and N termini, with the parent's residue order
+carried through an `order` array so a linker residue can be told from a rearranged one when the
+sequence is written. At 0 the generator does exactly what it did before, byte for byte, which is
+what keeps every earlier cohort and every earlier measurement standing.
+
+Two things were measured over ten seeds at each of linker 3, 6 and 12, against a parent with no
+linker:
+
+- Every permutant is still found. The coverage gate of decision 214 opens on all of them; the
+  extra residues make the ordered alignment worse, not better, so nothing is lost.
+- The residue the engine names sits **four residues late** wherever there is a linker at all,
+  against one residue early with none. The offset does not grow with the linker, so it is the
+  alignment's window and not the linker being swallowed.
+
+The truth the generator records is the linker's FIRST residue, not the rearranged second half's.
+Nothing in a coordinate file marks a linker as a linker, so the first residue that stops following
+the parent's order is all an aligner can see, and it is the only cut worth asking the engine for.
+
+What is still not claimed: these are generated folds joined by a straight line. A deposited
+permuted pair still has to be fetched and tried.
+
+## 262. A list cut to a cap says it was cut, and a screen that doubts everything says that too
+
+The contamination screen had never been run on blanks holding no kit, because the generator writes
+blanks only beside planted contaminants. Two nulls were built by hand, six cohorts each, over nine
+threshold combinations: blanks drawn from the samples' own mean composition at a blank's depth, and
+blanks holding a few hundred reads spread evenly, which is what a clean blank really looks like.
+
+At the defaults the first kind doubts 4 to 14 taxa of 120, a few per cent, which is the price of a
+screen meant to warn rather than to decide. The second doubts more than 40% of the table at every
+combination tried. That is not a fault in the rule: a handful of reads spread over many taxa really
+is a large share of a blank and a small share of a sample, and decontam behaves the same way. It is
+a fault in what the run then says.
+
+Two things were wrong with what it said.
+
+- `suspected_contaminants` and `concentration_suspects` were cut to 50 in the result itself with
+  nothing recording the cut. A run that doubted 57 taxa reported exactly 50, and the report's
+  table was the whole of what a reader could see. The counts before the cap are now carried as
+  `suspected_contaminant_count` and `concentration_suspect_count`, both field descriptions say the
+  list is capped, and each report paragraph names the real number and says the table holds the most
+  doubtful of them. The differential-abundance table has said this since it was written; these two
+  had not.
+- Nothing distinguished a screen that found five suspects from one that doubted half the table.
+  Past a quarter of the taxa the blanks could score (`_SCREEN_DOUBTS_TOO_MUCH`), the run now warns
+  that a blank read too shallowly looks like this as much as a dirty kit does, and says to compare
+  the depths before reading the list as contamination.
+
+Also fixed: the comment about uneven read depth sat above `_REPORTED_CONTAMINANTS` instead of
+`_UNEVEN_DEPTH`, five lines below, so both constants read as something they are not.
+
+## 263. Every list a run cuts to a cap now says how long it really was
+
+Decision 262 found one list cut in silence. The same question was then asked of every cap in every
+engine: when the result keeps only the first N, does anything downstream know N was not all of
+them? Three answers were already right and four were not.
+
+Right already: the imaging objects (`reported_objects` beside `object_count`) and tracks
+(`track_count`, "tracks found, before the reporting cap"), the microbiome differential table (which
+says in the report that at most 50 rows are shown and keeps the whole table in differential.csv),
+and the literature co-author groups (`coauthor_group_count`).
+
+Fixed here:
+
+- **The activity cliff sentence was counting the rows of a list already cut to 25.** A run with 203
+  pairs moving the activity by more than the threshold said "25 pairs move activity by more than
+  0.5". That is a wrong sentence, not a missing one, and an ordinary generated cohort of six series
+  reaches it. `MatchedPairs.cliffs_found` and `substitutions_found` now carry the totals, and both
+  paragraphs name them.
+- The literature term links and look-alike duplicate groups were capped with no total and no field
+  description. `duplicate_group_count` now carries the total, the duplicates paragraph says when
+  the list was cut, and the co-occurrence paragraph names how many pairs there were.
+- A survival curve's steps are capped at 400, which a cohort of a few hundred subjects reaches.
+  The drawn curve simply stopped early. `GroupCurve.step_count` carries the number of times the
+  estimate changes, and the field description says the curve stops early where the cap bit.
+
+The pattern worth keeping: a cap is a reporting decision, and a reporting decision that the reader
+cannot see is indistinguishable from a measurement.

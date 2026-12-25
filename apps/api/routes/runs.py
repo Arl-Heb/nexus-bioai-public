@@ -12,6 +12,7 @@ from apps.api.dependencies import (
     SessionDependency,
     SettingsDependency,
     StoreDependency,
+    WideLimit,
     Writer,
 )
 from apps.api.reads import note_read
@@ -93,8 +94,8 @@ def submit_run(body: RunCreate, session: SessionDependency, principal: Writer) -
 def list_runs(
     session: SessionDependency,
     principal: Reader,
-    project_id: UUID | None = None,
-    status: RunStatus | None = None,
+    project_id: Annotated[UUID | None, Query(description="Only this project's runs")] = None,
+    status: Annotated[RunStatus | None, Query(description="Only the runs in this state")] = None,
     limit: Limit = 50,
     offset: Offset = 0,
 ) -> Page[RunRead]:
@@ -116,8 +117,11 @@ def list_runs(
 def run_activity(
     session: SessionDependency,
     principal: Reader,
-    since: datetime | None = None,
-    limit: Limit = 200,
+    since: Annotated[
+        datetime | None,
+        Query(description="The watermark from the last answer; left out, the feed starts here"),
+    ] = None,
+    limit: WideLimit = 200,
 ) -> RunActivity:
     """The runs whose state has moved since a moment, for a page watching work happen.
 
@@ -139,7 +143,10 @@ def run_activity(
 
 @router.get("/runs/compare")
 def compare_runs(
-    run_id: Annotated[list[UUID], Query(min_length=2, max_length=10)],
+    run_id: Annotated[
+        list[UUID],
+        Query(min_length=2, max_length=10, description="The runs to compare, two to ten"),
+    ],
     session: SessionDependency,
     principal: Reader,
 ) -> RunComparison:
@@ -168,7 +175,10 @@ def compare_runs(
 
 @router.get("/runs/compare/export", response_class=Response)
 def export_comparison(
-    run_id: Annotated[list[UUID], Query(min_length=2, max_length=10)],
+    run_id: Annotated[
+        list[UUID],
+        Query(min_length=2, max_length=10, description="The runs to compare, two to ten"),
+    ],
     session: SessionDependency,
     store: StoreDependency,
     settings: SettingsDependency,
@@ -210,12 +220,17 @@ def export_comparison(
 
 @router.get("/reports/study", response_class=Response)
 def study_report(
-    run_id: Annotated[list[UUID], Query(min_length=1, max_length=20)],
+    run_id: Annotated[
+        list[UUID],
+        Query(min_length=1, max_length=20, description="The runs to write up, in reading order"),
+    ],
     session: SessionDependency,
     store: StoreDependency,
     settings: SettingsDependency,
     principal: Reader,
-    title: Annotated[str, Query(max_length=200)] = "NEXUS BioAI study",
+    title: Annotated[
+        str, Query(max_length=200, description="Heading the study is written under")
+    ] = "NEXUS BioAI study",
     pictures: Annotated[bool, Query(description="Draw every figure as SVG and PNG")] = True,
     archive: Annotated[
         bool, Query(description="Answer with a zip of the study and its figures")
@@ -380,7 +395,7 @@ def download_table(
 
 @router.get("/runs/{run_id}/entities")
 def run_entities(
-    run_id: UUID, session: SessionDependency, principal: Reader, limit: Limit = 200
+    run_id: UUID, session: SessionDependency, principal: Reader, limit: WideLimit = 200
 ) -> RunEntities:
     """What this run named, and which other runs named the same things.
 

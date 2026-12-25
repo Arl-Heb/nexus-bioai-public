@@ -105,6 +105,19 @@ def test_a_shuffled_target_is_not_learned(tmp_path: Path) -> None:
     assert any("found nothing" in warning for warning in result.warnings)
 
 
+def test_beating_the_baseline_by_a_hair_is_not_a_finding(tmp_path: Path) -> None:
+    """This permutation scores above the featureless model, and both are useless."""
+    data = generate_compounds(SyntheticCompoundConfig(series=6, members=10))
+    generator = np.random.default_rng(0)
+    data.table["activity"] = generator.permutation(data.table["activity"].to_numpy())
+    inputs = EngineInputs(manifest=data.manifest, files=written(tmp_path, data), n_jobs=1)
+    result = run(inputs)
+    performance = result.performance
+    assert performance.baseline < performance.mean < performance.baseline + 0.05
+    assert not performance.beats_baseline
+    assert not performance.found_signal
+
+
 def test_folds_never_divide_a_scaffold(tmp_path: Path) -> None:
     data = generate_compounds(SyntheticCompoundConfig(series=6, members=6))
     compounds = load_compounds(data.manifest, written(tmp_path, data))
@@ -400,6 +413,7 @@ def test_a_single_substitution_is_found_and_its_effect_measured() -> None:
     assert chlorine_to_amine.mean_change == pytest.approx(-2.0)
     assert chlorine_to_amine.sd_change == pytest.approx(0.0)
     assert chlorine_to_amine.consistent
+    assert chlorine_to_amine.same_direction == 2
     assert effects[("Cl[*:1]", "F[*:1]")].mean_change == pytest.approx(-0.5)
 
     # A cliff is a pair above the threshold, named in the direction it was measured.
@@ -447,6 +461,22 @@ def test_the_engine_reports_pairs_for_a_regression_but_not_a_classification(
 
     assert run(inputs, task="classification", active_above=5.5).matched_pairs is None
     assert run(inputs, matched_pairs=False).matched_pairs is None
+
+
+def test_a_capped_list_says_how_long_it_really_was(tmp_path: Path) -> None:
+    """The cliff sentence used to count the rows of a list already cut to 25, so a run with 203
+    cliffs said 25 pairs moved."""
+    inputs = inputs_for(tmp_path, series=6, members=20)
+    result = run(inputs, cliff_above=0.5)
+    found = result.matched_pairs
+    assert found is not None
+    assert found.cliffs_found > len(found.cliffs) == 25
+    assert found.substitutions_found > len(found.substitutions) == 25
+    report = CompoundActivityEngine().render_report(
+        result.model_dump(mode="json"), inputs.manifest, PROVENANCE
+    )
+    assert f"{found.cliffs_found} pairs move" in report
+    assert f"{found.substitutions_found} substitutions were summarised" in report
 
 
 def test_the_report_states_that_the_changes_are_measured(tmp_path: Path) -> None:
@@ -506,3 +536,37 @@ def test_a_classifier_whose_threshold_leaves_one_class_here_is_refused(tmp_path:
             ActivityValidationConfig(model_id=uuid4()),
             replace(independent_set(tmp_path), model=model),
         )
+
+
+def test_agreeing_in_direction_and_beating_the_spread_are_different_questions() -> None:
+    """The report used to call the second one the first, which overstates it.
+
+    Measured on 840 substitutions from shuffled activities: of the 62 called consistent, 18 held
+    a pair that moved against the mean, and 7 whose pairs all moved one way were not called.
+    """
+    from nexus.engines.activity.pairs import MatchedPair, Transformation, transformations
+
+    def effect(changes: list[float]) -> Transformation:
+        pairs = [
+            MatchedPair(
+                core="c",
+                first=f"a{index}",
+                second=f"b{index}",
+                from_group="X[*:1]",
+                to_group="Y[*:1]",
+                first_activity=0.0,
+                second_activity=change,
+            )
+            for index, change in enumerate(changes)
+        ]
+        return transformations(pairs, minimum_pairs=3)[0]
+
+    # All three rose, but one rose so much further that the mean sits inside the spread.
+    one_way = effect([0.1, 0.1, 3.0])
+    assert one_way.same_direction == 3
+    assert not one_way.consistent
+
+    # Two up, one down, and the mean still clears the spread.
+    both_ways = effect([2.0, 2.2, -0.1])
+    assert both_ways.same_direction == 2
+    assert both_ways.consistent

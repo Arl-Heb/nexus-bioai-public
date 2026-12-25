@@ -6,11 +6,12 @@ that became one, are reported as that rather than paired. If two objects pass cl
 move per frame, their identities can still swap.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 import numpy as np
 from numpy.typing import NDArray
+from scipy import stats
 from scipy.optimize import linear_sum_assignment
 
 # A track seen in fewer frames than this is not reported: two positions give a displacement
@@ -21,6 +22,12 @@ MIN_TRACK_FRAMES = 3
 # Nothing is lost when an object divides, but segmenting one that is pinching in two is noisy,
 # and the frame before the parts separate holds them as one blob with a waist.
 AREA_TOLERANCE = 0.35
+TOUCH_MEMORY = 6
+"""Frames an object that disappeared into another is still expected to come out of it."""
+
+# Below this many frames a slope is a line through almost nothing: with 3 frames one noisy
+# segmentation sets the whole rate.
+LEAST_FRAMES_FOR_GROWTH = 5
 
 
 @dataclass(frozen=True)
@@ -38,10 +45,31 @@ class Track:
     merged_into: int | None = None
     """The track this one ran into, where two objects became one and the areas agree. Same
     caution: two objects that merely overlap are segmented as one."""
+    paused: tuple[int, ...] = ()
+    """Frames this track spent inside another object, between running into it and coming out
+    again at the area it went in with. Its frames skip those, so a step across the gap is
+    several frames long."""
 
     @property
     def length(self) -> int:
         return len(self.frames)
+
+    @property
+    def area_per_frame(self) -> float | None:
+        """Least-squares change in area per frame, in pixels. None where the track is too short.
+
+        The frames a track spent inside another object are missing from its own, and the fit
+        uses the frame numbers rather than their order, so a gap costs no more than the moments
+        it holds.
+        """
+        if len(self.frames) < LEAST_FRAMES_FOR_GROWTH:
+            return None
+        moments = np.asarray(self.frames, dtype=float)
+        if float(moments.std()) == 0.0:
+            return None
+        areas = np.asarray(self.areas, dtype=float)
+        centred = moments - moments.mean()
+        return float((centred @ (areas - areas.mean())) / (centred @ centred))
 
     @property
     def path_length(self) -> float:
@@ -101,20 +129,38 @@ def _lineage(
     matched: Sequence[tuple[int, int]],
     current: dict[int, int],
     maximum_step: float,
-) -> tuple[dict[int, int], dict[int, int]]:
+    waiting: Mapping[int, tuple[int, float, tuple[float, float]]] | None = None,
+) -> tuple[dict[int, int], dict[int, int], dict[int, int]]:
     """What the one-to-one pairing could not say: which new object came out of which old one,
     and which old one ran into which new.
 
-    Returns the parent track of each unpaired new object, and for each track that ended, the
-    track that absorbed it. Both rest on the areas agreeing, which is what separates a division
-    from an object that simply arrived next door.
+    Returns the parent track of each unpaired new object, for each track that ended the track
+    that absorbed it, and any track that was waiting inside another and has come out again. All
+    three rest on the areas agreeing, which is what separates a division from an object that
+    simply arrived next door.
+
+    ``waiting`` holds the tracks that ran into another one and have not come out: the track, the
+    frame it went in, the area it had, and where it was. An object that appears beside the one
+    that absorbed it, at the area it went in with, is that track coming back rather than a new
+    daughter (decision 219).
     """
     # Which new object each paired old one became, and the other way round.
     became = {old_index: new_index for old_index, new_index in matched if old_index in current}
     came_from = {new_index: old_index for old_index, new_index in became.items()}
     daughters: dict[int, int] = {}
+    resumed: dict[int, int] = {}
     for new_index in range(len(after)):
         if new_index in came_from:
+            continue
+        back = _came_back(
+            after[new_index],
+            float(after_areas[new_index]),
+            waiting,
+            maximum_step,
+            set(resumed.values()),
+        )
+        if back is not None:
+            resumed[new_index] = back
             continue
         best: tuple[float, int] | None = None
         for sibling, old_index in came_from.items():
@@ -150,7 +196,36 @@ def _lineage(
                 continue
             absorbed[current[old_index]] = current[other_old]
             break
-    return daughters, absorbed
+    return daughters, absorbed, resumed
+
+
+def _came_back(
+    place: NDArray[np.float64],
+    area: float,
+    waiting: Mapping[int, tuple[int, float, tuple[float, float]]] | None,
+    maximum_step: float,
+    claimed: set[int],
+) -> int | None:
+    """Which track that went into another object this new object is, if it is one of them.
+
+    The area it went in with is what identifies it: two objects that overlapped come apart at
+    the areas they had, while a division's daughters are each a part of their parent.
+    """
+    if not waiting or area <= 0:
+        return None
+    best: tuple[float, int] | None = None
+    for track, (_, held, where) in waiting.items():
+        if track in claimed:
+            continue
+        if held <= 0 or abs(area - held) > AREA_TOLERANCE * held:
+            continue
+        # It cannot have travelled further than its own steps while it was out of sight.
+        apart = float(np.hypot(place[0] - where[0], place[1] - where[1]))
+        if apart > maximum_step * 2.0:
+            continue
+        if best is None or apart < best[0]:
+            best = (apart, track)
+    return best[1] if best is not None else None
 
 
 def link(
@@ -176,6 +251,10 @@ def link(
     velocity: dict[int, tuple[float, float]] = {}
     parents: dict[int, int] = {}
     joined: dict[int, int] = {}
+    # Tracks that ran into another object and may still come out of it: the frame they went in,
+    # the area they had, and where they were when they went.
+    waiting: dict[int, tuple[int, float, tuple[float, float]]] = {}
+    paused: dict[int, list[int]] = {}
     next_identifier = 0
     for frame, (places, sizes) in enumerate(zip(centroids, areas, strict=True)):
         if len(places) != len(sizes):
@@ -196,7 +275,7 @@ def link(
         carried = {second: current[first] for first, second in matched if first in current}
         daughters: dict[int, int] = {}
         if follow_divisions and frame:
-            found, absorbed = _lineage(
+            found, absorbed, resumed = _lineage(
                 np.asarray(centroids[frame - 1], dtype=float),
                 np.asarray(areas[frame - 1], dtype=float),
                 np.asarray(places, dtype=float),
@@ -204,9 +283,26 @@ def link(
                 matched,
                 current,
                 maximum_step,
+                waiting,
             )
             daughters = found
             joined.update(absorbed)
+            for index, track in resumed.items():
+                # It was never a new object: it is the one that went in, carrying on.
+                carried[index] = track
+                went_in = waiting.pop(track)[0]
+                paused.setdefault(track, []).extend(range(went_in, frame))
+                joined.pop(track, None)
+            for track, into in absorbed.items():
+                last = growing[track][-1]
+                waiting[track] = (frame, last[3], (last[1], last[2]))
+                del into
+            for track in [
+                track
+                for track, (went_in, _, _) in waiting.items()
+                if frame - went_in > TOUCH_MEMORY
+            ]:
+                del waiting[track]
         started: dict[int, int] = {}
         moved: dict[int, tuple[float, float]] = {}
         for index, (place, size) in enumerate(zip(places, sizes, strict=True)):
@@ -237,7 +333,43 @@ def link(
             areas=tuple(step[3] for step in steps),
             parent=parents.get(identifier),
             merged_into=joined.get(identifier),
+            paused=tuple(paused.get(identifier, ())),
         )
         for identifier, steps in growing.items()
     ]
     return sorted(tracks, key=lambda track: (-track.length, track.first_frame))
+
+
+@dataclass(frozen=True)
+class Growth:
+    """Whether the objects changed size over the frames, taking each track as one observation."""
+
+    tracks: int
+    median: float
+    mean: float
+    statistic: float
+    p_value: float
+    rates: tuple[float, ...]
+
+
+def growth_over_frames(tracks: Sequence[Track]) -> Growth | None:
+    """One rate per track, then a one-sample t test on those rates.
+
+    The unit is the track and not the frame on purpose: a track's areas are its own object
+    measured again and again, and counting them as independent would call a rate real in any
+    cohort large enough.
+    """
+    rates = [track.area_per_frame for track in tracks]
+    usable = [rate for rate in rates if rate is not None]
+    if len(usable) < 3:
+        return None
+    values = np.asarray(usable, dtype=float)
+    statistic, p_value = stats.ttest_1samp(values, 0.0)
+    return Growth(
+        tracks=len(usable),
+        median=float(np.median(values)),
+        mean=float(values.mean()),
+        statistic=float(statistic),
+        p_value=float(p_value),
+        rates=tuple(float(value) for value in values),
+    )

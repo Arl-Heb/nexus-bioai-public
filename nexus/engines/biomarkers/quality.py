@@ -6,7 +6,12 @@ from scipy import stats
 
 from nexus.datasets.checks import Issue
 from nexus.engines.biomarkers.preprocessing import AnalysisData
-from nexus.engines.biomarkers.schemas import QualityReport, Quantiles, SampleQuality
+from nexus.engines.biomarkers.schemas import (
+    GroupBatchCount,
+    QualityReport,
+    Quantiles,
+    SampleQuality,
+)
 
 _OUTLIER_THRESHOLD = 3.5
 _CONFOUNDING_THRESHOLD = 0.5
@@ -83,6 +88,20 @@ def assess_quality(data: AnalysisData, positive: str, negative: str) -> QualityR
             "outlier": outliers.to_numpy(),
         }
     )
+    counts: list[GroupBatchCount] = []
+    if data.batches is not None:
+        named = pd.Series(np.where(data.labels.to_numpy() == 1, positive, negative))
+        table = pd.crosstab(data.batches.reset_index(drop=True), named)
+        # Cells of zero are kept: a batch holding none of one group is the thing worth seeing.
+        block = table.to_numpy()
+        for row, batch in enumerate(table.index):
+            for column, group in enumerate(table.columns):
+                counts.append(
+                    GroupBatchCount(
+                        batch=str(batch), group=str(group), samples=int(block[row, column])
+                    )
+                )
+
     return QualityReport(
         sample_count=len(data.raw),
         subject_count=data.subjects.nunique(),
@@ -94,6 +113,7 @@ def assess_quality(data: AnalysisData, positive: str, negative: str) -> QualityR
         feature_mean_distribution=quantiles(data.log2.mean()),
         feature_sd_distribution=quantiles(data.log2.std()),
         batch_label_association=association,
+        group_batch_counts=counts,
         samples=[SampleQuality.model_validate(row) for row in samples.to_dict("records")],
         issues=issues,
     )

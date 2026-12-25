@@ -1174,14 +1174,102 @@ def _censoring_at(moments: Floats, values: Floats, when: Floats) -> Floats:
     return answer
 
 
+@dataclass(frozen=True)
+class _Censoring:
+    """The censoring curve behind the weights, read at the times the fit needs.
+
+    ``at_failure`` is one value per failure time when the curve is shared, or a value per failure
+    time per person when a censoring model gives everyone their own.
+    """
+
+    theirs: Floats
+    at_failure: Floats
+
+    def weight(self, index: int, gone: NDArray[np.bool_]) -> Floats:
+        """What a person who already had a competing event still counts for."""
+        top = self.at_failure[index]
+        if self.at_failure.ndim == 2:
+            top = np.asarray(top)[gone]
+        return np.where(self.theirs[gone] > 0, top / self.theirs[gone], 0.0)
+
+
+def _cumulative_before(moments: Floats, values: Floats, when: Floats) -> Floats:
+    """A cumulative hazard just before each time, which is nothing before the first moment."""
+    place = np.searchsorted(moments, np.asarray(when, dtype=float)) - 1
+    answer = np.zeros(len(np.atleast_1d(when)), dtype=float)
+    found = place >= 0
+    answer[found] = np.asarray(values, dtype=float)[place[found]]
+    return answer
+
+
+def _censoring_weights(
+    predictors: Floats,
+    times: Floats,
+    events: NDArray[np.int64],
+    competing: NDArray[np.int64],
+    failures: Floats,
+    model: Literal["kaplan_meier", "cox"],
+) -> _Censoring:
+    """One curve for everyone, or one per person from a Cox model of the censoring.
+
+    The weights rest on censoring that does not depend on the covariates. Where it does, a single
+    curve bends the estimate itself and no variance accounts for that, so the model is offered
+    (decision 218).
+    """
+    lost = ((events == 0) & (competing == 0)).astype(np.int64)
+    if model == "kaplan_meier":
+        curve, moments = censoring_survival(
+            times, ((events == 1) | (competing == 1)).astype(np.int64)
+        )
+        return _Censoring(
+            theirs=_censoring_at(moments, curve, times),
+            at_failure=_censoring_at(moments, curve, failures),
+        )
+    if int(lost.sum()) == 0:
+        # Nobody was censored, so there is nothing for a model to fit; every weight is one.
+        return _Censoring(theirs=np.ones(len(times)), at_failure=np.ones(len(failures)))
+    fitted = cox(predictors, times, lost)
+    moments, cumulative = baseline_cumulative_hazard(predictors, times, lost, fitted.coefficients)
+    lift = np.exp(np.asarray(predictors, dtype=float) @ np.asarray(fitted.coefficients).reshape(-1))
+    own = _cumulative_before(moments, cumulative, times)
+    at_failure = _cumulative_before(moments, cumulative, failures)
+    return _Censoring(theirs=np.exp(-own * lift), at_failure=np.exp(-np.outer(at_failure, lift)))
+
+
+def censoring_hazards(
+    predictors: Floats,
+    times: Floats,
+    events: NDArray[np.int64],
+    competing: NDArray[np.int64],
+    names: Sequence[str] = (),
+    transform: str = "rank",
+) -> ProportionalHazards | None:
+    """Grambsch and Therneau's check, turned on the censoring model behind the weights.
+
+    A Cox censoring model gives each person their own curve, which is the point of it, but one
+    coefficient per covariate says the censoring hazard ratio holds still over the follow-up.
+    Where it does not, the weights are wrong in a way nothing else here reports. None when
+    nobody was censored, or when the censoring model cannot be fitted at all.
+    """
+    lost = ((events == 0) & (competing == 0)).astype(np.int64)
+    if int(lost.sum()) < 2:
+        return None
+    try:
+        fitted = cox(predictors, times, lost)
+    except (ValueError, np.linalg.LinAlgError):
+        return None
+    if not fitted.converged or fitted.separated:
+        return None
+    return proportional_hazards(predictors, times, lost, fitted, names, transform=transform)
+
+
 def _subdistribution_partial(
     predictors: Floats,
     times: Floats,
     events: NDArray[np.int64],
     competing: NDArray[np.int64],
     beta: Floats,
-    moments: Floats,
-    curve: Floats,
+    censoring: _Censoring,
 ) -> tuple[float, Floats, Floats]:
     """Fine and Gray's weighted likelihood, with gradient and second derivative.
 
@@ -1193,16 +1281,12 @@ def _subdistribution_partial(
     value = 0.0
     gradient = np.zeros(predictors.shape[1])
     hessian = np.zeros((predictors.shape[1], predictors.shape[1]))
-    # Each person's own censoring value is theirs for the whole fit, so it is read once here
-    # rather than once per event time: the weights then cost one division a person.
-    theirs = _censoring_at(moments, curve, times)
     failures = np.unique(times[events == 1])
-    at_failure = _censoring_at(moments, curve, failures)
     for index, time in enumerate(failures):
         weights = np.where(times >= time, 1.0, 0.0)
         gone = (competing == 1) & (times < time)
         if gone.any():
-            weights[gone] = np.where(theirs[gone] > 0, at_failure[index] / theirs[gone], 0.0)
+            weights[gone] = censoring.weight(index, gone)
         failing = (times == time) & (events == 1)
         count = int(failing.sum())
         carried = weights * exponent
@@ -1224,21 +1308,18 @@ def _subdistribution_scores(
     events: NDArray[np.int64],
     competing: NDArray[np.int64],
     beta: Floats,
-    moments: Floats,
-    curve: Floats,
+    censoring: _Censoring,
 ) -> Floats:
     """Per-person score rows for the sandwich variance. They sum to zero at the fit."""
     scores = predictors @ beta
     exponent = np.exp(scores - float(scores.max()))
     rows = np.zeros_like(predictors)
-    theirs = _censoring_at(moments, curve, times)
     failures = np.unique(times[events == 1])
-    at_failure = _censoring_at(moments, curve, failures)
     for index, time in enumerate(failures):
         weights = np.where(times >= time, 1.0, 0.0)
         gone = (competing == 1) & (times < time)
         if gone.any():
-            weights[gone] = np.where(theirs[gone] > 0, at_failure[index] / theirs[gone], 0.0)
+            weights[gone] = censoring.weight(index, gone)
         failing = (times == time) & (events == 1)
         count = int(failing.sum())
         carried = weights * exponent
@@ -1251,6 +1332,65 @@ def _subdistribution_scores(
     return rows
 
 
+def _censoring_correction(
+    predictors: Floats,
+    times: Floats,
+    events: NDArray[np.int64],
+    competing: NDArray[np.int64],
+    beta: Floats,
+    censoring: _Censoring,
+) -> Floats:
+    """The term for the censoring curve being estimated, per person.
+
+    Fine and Gray's variance has two parts: the score rows above, and this, which is what the
+    weights owe to the censoring curve being an estimate rather than the truth. Only people who
+    had a competing event carry a weight that depends on the curve, so only their rows feed it,
+    and it is spent on whoever was censored.
+
+    Following the Cox-censoring version in Zhou and others' technical report 61 (Medical College
+    of Wisconsin, 2013), with the censoring model here being Kaplan-Meier, so the covariate part
+    of their influence term drops out and what is left is the at-risk count.
+    """
+    scores = predictors @ beta
+    exponent = np.exp(scores - float(scores.max()))
+    failures = np.unique(times[events == 1])
+    grid = np.unique(times)
+    carried_over = np.zeros((len(grid), predictors.shape[1]))
+    for index, time in enumerate(failures):
+        weights = np.where(times >= time, 1.0, 0.0)
+        gone = (competing == 1) & (times < time)
+        if not gone.any():
+            continue
+        weights[gone] = censoring.weight(index, gone)
+        carried = weights * exponent
+        total = float(carried.sum())
+        count = int(((times == time) & (events == 1)).sum())
+        if total <= 0 or count == 0:
+            continue
+        mean = (carried @ predictors) / total
+        share = (carried[gone] / total * count)[:, None]
+        # What each competing-event person contributes to this failure time, which the censoring
+        # curve between their time and this one is responsible for.
+        contribution = -(predictors[gone] - mean) * share
+        running = np.zeros_like(carried_over)
+        np.add.at(running, np.searchsorted(grid, times[gone], side="right"), contribution)
+        np.cumsum(running, axis=0, out=running)
+        upto = int(np.searchsorted(grid, time, side="right"))
+        carried_over[:upto] += running[:upto]
+    at_risk = (times[None, :] >= grid[:, None]).sum(axis=1).astype(float)
+    censored = (events == 0) & (competing == 0)
+    lost = np.array([int(((times == moment) & censored).sum()) for moment in grid], dtype=float)
+    rows = np.zeros_like(predictors)
+    place = np.searchsorted(grid, times)
+    safe = np.where(at_risk > 0, at_risk, 1.0)
+    # Their own censoring, then the part they were expected to contribute while at risk.
+    rows[censored] -= carried_over[place[censored]] / safe[place[censored], None]
+    hazard = lost / safe / safe
+    spent = np.cumsum(carried_over * hazard[:, None], axis=0)
+    rows += spent[place]
+    return rows
+
+
 def sandwich_variance(
     predictors: Floats,
     times: Floats,
@@ -1259,15 +1399,25 @@ def sandwich_variance(
     beta: Floats,
     information: Floats,
     groups: Sequence[object] | None = None,
+    censoring_term: bool = True,
+    censoring_model: Literal["kaplan_meier", "cox"] = "kaplan_meier",
 ) -> Floats:
     """Robust variance for Fine-Gray, in one pass.
 
     With ``groups``, each group's score rows are added up first, so several samples of one
-    person count as one person. Leaves out the published term for estimating the censoring
-    curve. If it disagrees with the bootstrap, trust the bootstrap.
+    person count as one person. ``censoring_term=False`` leaves out the part that accounts for
+    the censoring curve being estimated, which is what this did before decision 217.
     """
-    curve, moments = censoring_survival(times, ((events == 1) | (competing == 1)).astype(np.int64))
-    rows = _subdistribution_scores(predictors, times, events, competing, beta, moments, curve)
+    failures = np.unique(times[events == 1])
+    censoring = _censoring_weights(predictors, times, events, competing, failures, censoring_model)
+    rows = _subdistribution_scores(predictors, times, events, competing, beta, censoring)
+    if censoring_term:
+        if censoring_model != "kaplan_meier":
+            raise ValueError(
+                "the censoring term is written for one shared curve; with a censoring model, "
+                "ask for bootstrap intervals, which refit it on every resample"
+            )
+        rows = rows + _censoring_correction(predictors, times, events, competing, beta, censoring)
     if groups is not None:
         if len(groups) != rows.shape[0]:
             raise ValueError("one group per observation")
@@ -1288,15 +1438,17 @@ def _fine_gray_coefficients(
     times: Floats,
     events: NDArray[np.int64],
     competing: NDArray[np.int64],
+    censoring_model: Literal["kaplan_meier", "cox"] = "kaplan_meier",
 ) -> tuple[Floats, Floats, bool]:
     """Newton-Raphson. Returns the coefficients and the information matrix."""
-    curve, moments = censoring_survival(times, ((events == 1) | (competing == 1)).astype(np.int64))
+    failures = np.unique(times[events == 1])
+    censoring = _censoring_weights(predictors, times, events, competing, failures, censoring_model)
     beta = np.zeros(predictors.shape[1])
     hessian = np.zeros((predictors.shape[1], predictors.shape[1]))
     converged = False
     for _ in range(_MAX_ROUNDS):
         value, gradient, hessian = _subdistribution_partial(
-            predictors, times, events, competing, beta, moments, curve
+            predictors, times, events, competing, beta, censoring
         )
         if np.allclose(gradient, 0.0, atol=_TOLERANCE):
             converged = True
@@ -1306,9 +1458,9 @@ def _fine_gray_coefficients(
         for _ in range(10):
             proposal = beta + length * step
             if (
-                _subdistribution_partial(
-                    predictors, times, events, competing, proposal, moments, curve
-                )[0]
+                _subdistribution_partial(predictors, times, events, competing, proposal, censoring)[
+                    0
+                ]
                 >= value
             ):
                 break
@@ -1332,6 +1484,7 @@ def fine_gray(
     seed: int = 0,
     interval: Literal["bootstrap", "sandwich", "model"] = "bootstrap",
     groups: Sequence[object] | None = None,
+    censoring_model: Literal["kaplan_meier", "cox"] = "kaplan_meier",
 ) -> FineGrayFit:
     """Fine-Gray regression: the chance of this event when others compete with it.
 
@@ -1341,6 +1494,10 @@ def fine_gray(
     ``groups`` names who each row belongs to where several samples are one person: the
     bootstrap then resamples people and takes all of their rows, and the sandwich adds a
     person's rows together before squaring them.
+
+    ``censoring_model="cox"`` gives everyone their own censoring curve, for a study where being
+    censored depends on the covariates: one shared curve bends the estimate there, measurably
+    (decision 218). Its intervals have to be bootstrapped.
     """
     predictors = np.atleast_2d(np.asarray(predictors, dtype=float))
     if predictors.shape[0] != len(times):
@@ -1352,10 +1509,23 @@ def fine_gray(
         raise ValueError("a subdistribution model needs at least one event of the kind asked for")
     if np.any((events == 1) & (competing == 1)):
         raise ValueError("an event is either the one of interest or a competing one, not both")
-    beta, covariance, converged = _fine_gray_coefficients(predictors, times, events, competing)
+    beta, covariance, converged = _fine_gray_coefficients(
+        predictors, times, events, competing, censoring_model
+    )
     if interval == "sandwich":
         covariance = sandwich_variance(
-            predictors, times, events, competing, beta, covariance, groups
+            predictors,
+            times,
+            events,
+            competing,
+            beta,
+            covariance,
+            groups,
+            # The term that accounts for the censoring curve being estimated is written for one
+            # shared curve. With a censoring model it is left out rather than approximated;
+            # measured, the interval still covers (decision 225).
+            censoring_term=censoring_model == "kaplan_meier",
+            censoring_model=censoring_model,
         )
         resamples = 0
     errors = np.sqrt(np.clip(np.diag(covariance), 0.0, None))
@@ -1382,7 +1552,11 @@ def fine_gray(
                 continue
             try:
                 again, _, _ = _fine_gray_coefficients(
-                    predictors[pick], times[pick], events[pick], competing[pick]
+                    predictors[pick],
+                    times[pick],
+                    events[pick],
+                    competing[pick],
+                    censoring_model,
                 )
             except (ValueError, np.linalg.LinAlgError):
                 continue

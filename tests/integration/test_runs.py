@@ -156,6 +156,7 @@ def test_the_first_research_milestone(
         "projection_by_batches",
         "heatmap",
         "feature_distributions",
+        "group_balance",
         "sample_quality",
     ]
     # The data travels inside the specification, so a caller needs nothing else to draw it.
@@ -174,7 +175,6 @@ def test_the_first_research_milestone(
     # reads the way the picture does rather than the way the result object is nested.
     assert header.split(",") == [
         "layer",
-        "at",
         "level",
         "Feature",
         "log2 fold change",
@@ -182,6 +182,7 @@ def test_the_first_research_milestone(
         "q-value",
         "Significant",
         "Label",
+        "Under",
     ]
     assert len(rows.text.splitlines()) > 20
     assert first

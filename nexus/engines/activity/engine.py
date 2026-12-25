@@ -41,6 +41,7 @@ from nexus.engines.reporting import (
     bullets,
     dataset_section,
     escape,
+    many,
     number,
     reproducibility_section,
     table,
@@ -50,6 +51,9 @@ MINIMUM_COMPOUNDS = 20
 # How many training structures a model carries for a later applicability check.
 STORED_STRUCTURES = 2000
 REPORTED_FEATURES = 20
+# Both comparisons need the same margin. Beating a featureless model by a hundredth of an
+# r2, with both of them below zero, is not evidence of anything.
+CLEARLY_BETTER = 0.05
 LIMITATIONS = [
     "A model of an activity column is a model of that assay, in that laboratory, on compounds like "
     "these. It says nothing about activity in a cell, an animal or a person.",
@@ -120,9 +124,12 @@ def _matched_pairs(
     if not pairs:
         return None
     steep = cliffs(pairs, config.cliff_above)
+    summarised = transformations(pairs, config.minimum_pairs)
     return MatchedPairs(
         compared=len(pairs),
         cores=len({pair.core for pair in pairs}),
+        substitutions_found=len(summarised),
+        cliffs_found=len(steep),
         substitutions=[
             SubstitutionEffect(
                 from_group=item.from_group,
@@ -132,9 +139,10 @@ def _matched_pairs(
                 mean_change=item.mean_change,
                 sd_change=item.sd_change,
                 largest_change=item.largest_change,
+                same_direction=item.same_direction,
                 consistent=item.consistent,
             )
-            for item in transformations(pairs, config.minimum_pairs)[:_REPORTED_SUBSTITUTIONS]
+            for item in summarised[:_REPORTED_SUBSTITUTIONS]
         ],
         cliffs=[
             ActivityCliff(
@@ -213,8 +221,8 @@ class CompoundActivityEngine:
             highest=float(np.max(scores)),
             baseline=baseline,
             shuffled_mean=shuffled_mean,
-            beats_baseline=mean_score > baseline,
-            beats_shuffled=(None if not shuffled else mean_score > max(shuffled) + 0.05),
+            beats_baseline=mean_score > baseline + CLEARLY_BETTER,
+            beats_shuffled=(None if not shuffled else mean_score > max(shuffled) + CLEARLY_BETTER),
         )
         inside_score, outside_score = domain_scores(outcome, config)
         similarity = outcome.nearest_similarity
@@ -494,10 +502,28 @@ def _matched_pair_section(parsed: ActivityResult) -> list[str]:
         f"{found.cores} cores. Two compounds that can be cut in more than one place give one "
         f"comparison per cut, so a count here is of cuts, not of distinct compound pairs. Every "
         f"number below is a difference between two measured values of {escape(column)}, not a "
-        "prediction.",
+        'prediction. "Same way" counts the pairs that moved the way the mean did; '
+        '"mean over spread" asks whether the mean is bigger than the spread around it. They '
+        "are different questions and a substitution can pass one and fail the other."
+        + (
+            f" {many(found.substitutions_found, 'substitution')} were summarised; the "
+            f"{len(found.substitutions)} most common are below."
+            if len(found.substitutions) < found.substitutions_found
+            else ""
+        ),
         "",
         *table(
-            ["From", "To", "Pairs", "Cores", "Mean change", "Spread", "Largest", "Agrees"],
+            [
+                "From",
+                "To",
+                "Pairs",
+                "Cores",
+                "Mean change",
+                "Spread",
+                "Largest",
+                "Same way",
+                "Mean over spread",
+            ],
             [
                 [
                     escape(item.from_group),
@@ -507,6 +533,7 @@ def _matched_pair_section(parsed: ActivityResult) -> list[str]:
                     number(item.mean_change, 3),
                     number(item.sd_change, 3),
                     number(item.largest_change, 3),
+                    f"{item.same_direction} of {item.pairs}",
                     "yes" if item.consistent else "no",
                 ]
                 for item in found.substitutions
@@ -516,9 +543,15 @@ def _matched_pair_section(parsed: ActivityResult) -> list[str]:
     if found.cliffs:
         lines += [
             "",
-            f"{len(found.cliffs)} pairs move {escape(column)} by more than {found.cliff_above} "
-            "on one substitution. A model fitted on structure is most likely to be wrong about "
-            "these, because the two compounds look nearly the same to it.",
+            f"{many(found.cliffs_found, 'pair')} move {escape(column)} by more than "
+            f"{found.cliff_above} on one substitution. A model fitted on structure is most "
+            "likely to be wrong about these, because the two compounds look nearly the same to "
+            "it."
+            + (
+                f" The {len(found.cliffs)} largest are below."
+                if len(found.cliffs) < found.cliffs_found
+                else ""
+            ),
             "",
             *table(
                 ["Compound", "Compound", "From", "To", "Change"],

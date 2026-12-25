@@ -3,7 +3,7 @@
 import base64
 import json
 import math
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -334,6 +334,24 @@ def test_diversity_draws_every_sample_and_the_test_behind_it() -> None:
     assert diversity({"diversity": []}) is None
 
 
+def test_a_result_stored_before_a_field_existed_still_draws() -> None:
+    """Seven microbiome runs from 22 and 23 December carry no `test` key, and raised KeyError.
+
+    Figures are drawn from the stored result, so a field the schema gives a default has to be
+    read with one here too.
+    """
+    import copy
+
+    from nexus.figures.specs import diversity
+
+    stored = copy.deepcopy(microbiome_result())
+    for comparison in stored["diversity_comparisons"]:
+        comparison.pop("test")
+    figure = diversity(stored)
+    assert figure is not None
+    assert "Welch t-test: p 0.210" in " ".join(figure.spec["title"]["subtitle"])
+
+
 def test_the_taxa_figure_marks_a_genus_seen_in_blank_controls() -> None:
     from nexus.figures.specs import differential_taxa
 
@@ -384,6 +402,10 @@ def test_each_engine_offers_its_own_figures() -> None:
         "diversity_observed_taxa",
         "differential_taxa",
     ]
+    with_spread = {**microbiome_result(), **_spread_result(), **_screen_result()}
+    offered = [figure.key for figure in figures_for("microbiome_profile", with_spread)]
+    assert "group_spread" in offered
+    assert "contamination_screen" in offered
     assert [figure.key for figure in figures_for("compound_profile", compound_result())] == [
         "property_space"
     ]
@@ -488,14 +510,23 @@ def test_imaging_figures_say_what_their_units_and_sample_are() -> None:
 
     sizes = object_sizes(imaging_result())
     assert sizes is not None
-    # No scale is known here, so the figure says so rather than implying micrometres.
-    assert "pixels" in sizes.spec["encoding"]["x"]["title"]
+    # Two groups, so each gets a panel of its own: stacked, the upper group's bars would start
+    # wherever the lower group's ended and its shape would be the sum of the two.
+    panel = sizes.spec["spec"]
+    assert sizes.spec["facet"]["field"] == "Group"
+    assert "pixels" in panel["encoding"]["x"]["title"]
     assert "No physical scale" in " ".join(sizes.spec["title"]["subtitle"])
+    assert "start at zero" in sizes.note
     assert renders(sizes.spec) > 5000
 
     quality = image_quality(imaging_result())
     assert quality is not None
-    assert quality.spec["encoding"]["x"]["scale"]["type"] == "log"
+    scale = quality.spec["encoding"]["x"]["scale"]
+    assert scale["type"] == "log"
+    # Not niced: a log scale rounds its domain to whole powers of ten, which buries a set whose
+    # focus varies in the fourth decimal inside a panel spanning a whole decade.
+    assert scale["nice"] is False
+    assert quality.spec["encoding"]["y"]["scale"]["padding"]
     assert renders(quality.spec) > 5000
 
     differences = measure_differences(imaging_result())
@@ -582,6 +613,80 @@ def test_the_paths_are_drawn_in_the_shape_of_the_image_they_came_from() -> None:
     assert renders(paths.spec) > 5000
 
 
+def _growing_result() -> dict[str, object]:
+    """Three objects whose areas climb, and one that holds still."""
+    tracks = []
+    for index, rate in enumerate((12.0, 9.0, 15.0, 0.0)):
+        areas = [100.0 + rate * frame for frame in range(6)]
+        tracks.append(
+            {
+                "image": "i0.png",
+                "identifier": index,
+                "first_frame": 0,
+                "frames": 6,
+                "displacement_px": 1.0,
+                "path_length_px": 1.0,
+                "mean_step_px": 0.2,
+                "straightness": 1.0,
+                "mean_area_px": float(sum(areas) / len(areas)),
+                "area_per_frame_px": rate,
+                "mean_step_um": None,
+                "rows": [5.0] * 6,
+                "columns": [5.0] * 6,
+                "areas": areas,
+                "seen_in": list(range(6)),
+            }
+        )
+    return {
+        **imaging_result(),
+        "tracked_images": 1,
+        "track_count": len(tracks),
+        "maximum_step_px": 15.0,
+        "tracks": tracks,
+        "growth": {
+            "tracks": 4,
+            "median_area_per_frame_px": 10.5,
+            "mean_area_per_frame_px": 9.0,
+            "statistic": 3.1,
+            "p_value": 0.013,
+            "median_area_per_frame_um2": None,
+        },
+    }
+
+
+def test_the_growth_figure_draws_each_object_rather_than_the_summary() -> None:
+    from nexus.figures.specs import object_growth
+
+    # A run that followed objects but fitted no rate has nothing to draw.
+    assert object_growth(_tracked_result()) is None
+    drawn = object_growth(_growing_result())
+    assert drawn is not None
+    assert len({point["Track"] for point in drawn.spec["data"]["values"]}) == 4
+    subtitle = " ".join(drawn.spec["title"]["subtitle"])
+    assert "grew by 10.50 pixels" in subtitle
+    assert "p = 0.013" in subtitle
+    # Frames are counted, so the axis must not offer halves of one.
+    assert drawn.spec["encoding"]["x"]["axis"]["tickMinStep"] == 1
+    assert renders(drawn.spec) > 5000
+
+
+def test_the_growth_figure_only_diverges_where_the_objects_go_both_ways() -> None:
+    """A legend showing a colour for shrinking objects, in a run that has none, is a claim."""
+    from nexus.figures.specs import object_growth
+
+    climbing = object_growth(_growing_result())
+    assert climbing is not None
+    assert climbing.spec["layer"][0]["encoding"]["color"]["scale"]["domain"][0] == 0.0
+
+    result = _growing_result()
+    tracks = cast(list[dict[str, object]], result["tracks"])
+    for track, rate in zip(tracks, (12.0, -9.0, 15.0, 0.0), strict=True):
+        track["area_per_frame_px"] = rate
+    both = object_growth(result)
+    assert both is not None
+    assert len(both.spec["layer"][0]["encoding"]["color"]["scale"]["domain"]) == 3
+
+
 def test_protein_figures_describe_the_sequences_they_drew() -> None:
     from nexus.figures.specs import composition, sequence_lengths
 
@@ -589,6 +694,13 @@ def test_protein_figures_describe_the_sequences_they_drew() -> None:
     assert lengths is not None
     assert "From 100 to 180 residues, median 140" in " ".join(lengths.spec["title"]["subtitle"])
     assert renders(lengths.spec) > 5000
+
+    # Every sequence the same length: one bin fills the panel and the picture is a block of
+    # colour, so nothing is drawn.
+    same = protein_result()
+    for item in same["descriptors"]:
+        item["length"] = 150
+    assert sequence_lengths(same) is None
 
     shares = composition(protein_result())
     assert shares is not None
@@ -628,6 +740,13 @@ def test_the_imaging_and_protein_kinds_offer_their_figures() -> None:
         "measure_differences",
         "object_tracks",
     ]
+    assert [figure.key for figure in figures_for("image_morphometry", _growing_result())] == [
+        "object_sizes",
+        "image_quality",
+        "measure_differences",
+        "object_tracks",
+        "object_growth",
+    ]
     assert [
         figure.key for figure in figures_for("protein_sequence_analysis", protein_result())
     ] == ["sequence_lengths", "composition"]
@@ -664,10 +783,58 @@ def test_a_similarity_map_is_drawn_only_when_there_is_a_network_to_see() -> None
     assert similarity_map({**result, "neighbours": pairs[:2]}) is None
 
 
+def test_group_balance_draws_a_bar_per_batch_and_needs_two_of_them() -> None:
+    from nexus.figures.specs import group_balance
+
+    quality = {
+        "batch_label_association": 0.88,
+        "group_batch_counts": [
+            {"batch": "B1", "group": "case", "samples": 2},
+            {"batch": "B1", "group": "control", "samples": 18},
+            {"batch": "B2", "group": "case", "samples": 19},
+            {"batch": "B2", "group": "control", "samples": 1},
+        ],
+    }
+    figure = group_balance(quality)
+    assert figure is not None
+    assert figure.spec["title"]["text"] == "The two groups across 2 batches"
+    assert "Cramér's V between batch and group is 0.88" in " ".join(
+        figure.spec["title"]["subtitle"]
+    )
+    shares = {
+        (row["Batch"], row["Group"]): row["Share of the batch"]
+        for row in figure.spec["data"]["values"]
+    }
+    assert shares[("B1", "control")] == 0.9
+    assert shares[("B2", "case")] == 0.95
+    # The tallest bar gets air above it, or it draws flush against the frame.
+    assert figure.spec["encoding"]["y"]["scale"]["domainMax"] > 20
+    assert group_balance({"group_batch_counts": []}) is None
+    one = dict(quality)
+    one["group_batch_counts"] = [{"batch": "B1", "group": "case", "samples": 3}]
+    assert group_balance(one) is None, "one batch is not a balance"
+
+
+def test_group_balance_says_when_nothing_measured_the_association() -> None:
+    from nexus.figures.specs import group_balance
+
+    figure = group_balance(
+        {
+            "group_batch_counts": [
+                {"batch": "B1", "group": "case", "samples": 5},
+                {"batch": "B2", "group": "case", "samples": 5},
+            ]
+        }
+    )
+    assert figure is not None
+    assert "No association was measured" in " ".join(figure.spec["title"]["subtitle"])
+    assert figure.spec["encoding"]["color"]["scale"]["domain"] == ["case"]
+
+
 def test_sample_quality_orders_the_samples_and_marks_the_unusual_ones() -> None:
     from nexus.figures.specs import sample_quality
 
-    quality = {
+    quality: dict[str, Any] = {
         "sample_count": 4,
         "feature_count": 500,
         "missing_fraction": 0.012,
@@ -697,6 +864,18 @@ def test_sample_quality_orders_the_samples_and_marks_the_unusual_ones() -> None:
     assert "not a reason to drop it" in subtitle
     assert renders(figure.spec) > 5000
     assert sample_quality({"samples": []}) is None
+    assert figure.spec["encoding"]["color"]["scale"]["domain"] == [
+        "ordinary",
+        "unusual profile",
+    ]
+    # A cohort with nothing unusual in it should not offer a colour for the unusual.
+    ordinary: dict[str, Any] = dict(quality)
+    ordinary["samples"] = [dict(sample, outlier=False) for sample in quality["samples"]]
+    settled = sample_quality(ordinary)
+    assert settled is not None
+    scale = settled.spec["encoding"]["color"]["scale"]
+    assert scale["domain"] == ["ordinary"]
+    assert scale["range"] == figure.spec["encoding"]["color"]["scale"]["range"][:1]
 
 
 def activity_result(**changes: Any) -> dict[str, Any]:
@@ -748,6 +927,10 @@ def test_the_activity_fit_colours_by_the_applicability_domain_and_draws() -> Non
     # The identity line is a dataset of its own: two points, not one per compound.
     assert len(figure.spec["layer"][0]["data"]["values"]) == 2
     assert figure.spec["encoding"]["x"]["axis"]["title"] == "Measured pchembl_value"
+    # Both axes carry the same quantity, so a point's distance from the line must mean the same
+    # up as it does across: one domain, square panel.
+    assert figure.spec["encoding"]["x"]["scale"] == figure.spec["encoding"]["y"]["scale"]
+    assert figure.spec["width"] == figure.spec["height"]
     assert renders(figure.spec) > 5000
     assert activity_fit({"predictions": []}) is None
 
@@ -866,7 +1049,10 @@ def test_a_term_network_is_labelled_and_grouped_by_what_is_rising() -> None:
     # Lines, points and the names: a network of terms without its terms says nothing.
     assert [layer["mark"]["type"] for layer in layers] == ["rule", "circle", "text"]
     assert layers[2]["encoding"]["text"]["field"] == "Name"
-    assert layers[1]["encoding"]["color"]["scale"]["range"] == list(CATEGORIES)
+    # Named, and only as many colours as there are groups in the picture.
+    colour = layers[1]["encoding"]["color"]
+    assert colour["scale"] == {"domain": ["rising", "steady"], "range": list(CATEGORIES)[:2]}
+    assert colour["legend"]["title"] == "Over the years"
     groups = {node["Name"]: node["Group"] for node in figure.spec["data"]["values"]}
     assert groups["hypoxia"] == "rising"
     assert groups["tumour"] == "steady"
@@ -1243,6 +1429,10 @@ def test_a_substitution_whose_pairs_disagree_is_drawn_in_grey() -> None:
     assert scale["range"] == [palette.ACCENT, palette.MUTED]
     assert "407" not in " ".join(figure.spec["title"]["subtitle"])
     assert "40 comparisons over 9 cores" in " ".join(figure.spec["title"]["subtitle"])
+    # The widest rule must not end on the frame, where it reads as one that was cut off.
+    domain = figure.spec["encoding"]["x"]["scale"]["domain"]
+    assert domain[0] < min(row["Low"] for row in rows)
+    assert domain[1] > max(row["High"] for row in rows)
     # One substitution is not a comparison, so nothing is drawn.
     single = {"matched_pairs": {**result["matched_pairs"], "substitutions": [{}]}}
     assert substitution_effects(single) is None
@@ -1398,6 +1588,71 @@ def test_a_compound_in_no_cluster_of_its_own_is_marked_as_alone() -> None:
         if row["kind"] == "leaf"
     }
     assert leaves == {"a": False, "b": False, "c": False, "d": False, "e": True}
+
+
+def test_a_map_of_distances_gives_the_same_pixels_to_both_axes() -> None:
+    from nexus.figures.specs import ordination, projection
+
+    names = [f"s{n}" for n in range(6)]
+    points = [[-4.0, 1.0], [4.0, -1.0], [0.0, 0.0], [2.0, 0.5], [-2.0, -0.5], [1.0, 0.2]]
+    wide: dict[str, Any] = {
+        "sample_ids": names,
+        "coordinates": points,
+        "groups": ["case"] * 3 + ["control"] * 3,
+        "explained_variance_ratio": [0.4, 0.1],
+    }
+    for figure in (
+        projection(wide),
+        ordination(
+            {
+                "ordination": {
+                    "method": "PCoA",
+                    "coordinates": dict(zip(names, points, strict=True)),
+                    "explained_fraction": [0.4, 0.1],
+                }
+            }
+        ),
+    ):
+        assert figure is not None
+        across, up = (figure.spec["encoding"][axis]["scale"]["domain"] for axis in ("x", "y"))
+        units = (across[1] - across[0]) / (up[1] - up[0])
+        pixels = figure.spec["width"] / figure.spec["height"]
+        # Within a pixel of the panel's own height: the eye reads distance off this figure.
+        assert abs(units - pixels) < 0.01
+
+
+def test_the_survival_legend_is_drawn_at_the_line_s_own_strength() -> None:
+    from nexus.figures.specs import survival_curves
+
+    def curve(name: str, at: float) -> dict[str, Any]:
+        return {
+            "name": name,
+            "samples": 10,
+            "steps": [
+                {"time": at, "survival": 0.6, "lower": 0.4, "upper": 0.8, "events": 1, "at_risk": 9}
+            ],
+        }
+
+    figure = survival_curves({"curves": [curve("case", 1.0), curve("control", 2.0)]})
+    assert figure is not None
+    legend = figure.spec["encoding"]["color"]["legend"]
+    # The band underneath is drawn faint; a legend that copied it would not match the lines.
+    assert legend["symbolOpacity"] == 1
+    assert legend["symbolType"] == "stroke"
+
+
+def test_a_leaf_is_outlined_so_the_pale_grey_one_can_be_found() -> None:
+    from nexus.figures.specs import cluster_tree
+
+    figure = cluster_tree(_tree_result())
+    assert figure is not None
+    leaf = next(
+        layer
+        for layer in figure.spec["layer"]
+        if layer.get("transform", [{}])[0].get("filter") == "datum.kind == 'leaf'"
+    )
+    assert leaf["mark"]["stroke"]
+    assert leaf["mark"]["strokeWidth"] > 0
 
 
 def test_nothing_is_drawn_without_a_tree() -> None:
@@ -1682,6 +1937,67 @@ def test_the_volcano_writes_each_name_away_from_the_edge_it_is_nearest() -> None
     }
 
 
+def test_a_group_keeps_its_colour_between_figures_of_one_report() -> None:
+    """Without a named domain the colours go out in whatever order the rows arrived in."""
+    from nexus.figures.specs import diversity, ordination
+
+    places = {f"s{n}": [float(n), float(-n)] for n in range(6)}
+    rows = [
+        {"sample_id": name, "group": "control" if index % 2 else "case", "shannon": 2.0 + index}
+        for index, name in enumerate(places)
+    ]
+    spread = ordination(
+        {"ordination": {"method": "PCoA", "coordinates": places}, "diversity": rows}
+    )
+    spots = diversity({"diversity": rows})
+    assert spread is not None
+    assert spots is not None
+    for figure in (spread, spots):
+        assert figure.spec["encoding"]["color"]["scale"]["domain"] == ["case", "control"]
+
+
+def test_the_metric_is_named_the_way_a_person_writes_it() -> None:
+    from nexus.figures.specs import diversity
+
+    rows = [
+        {"sample_id": f"s{n}", "group": "case" if n % 2 else "control", "observed_taxa": 90 + n}
+        for n in range(6)
+    ]
+    figure = diversity({"diversity": rows}, metric="observed_taxa")
+    assert figure is not None
+    # "Observed_taxa diversity by group" was the result field's own name, underscore and all.
+    assert figure.spec["title"]["text"] == "Observed taxa diversity by group"
+    assert figure.spec["encoding"]["y"]["title"] == "Observed taxa index"
+    assert figure.spec["encoding"]["y"]["scale"]["padding"]
+
+
+def test_a_figure_with_a_diagonal_is_drawn_square() -> None:
+    """A line of perfect agreement is only at 45 degrees when the panel is."""
+    for figure in (roc_curve(metrics(), "a model"), calibration(metrics(), "a model")):
+        assert figure is not None
+        assert figure.spec["width"] == figure.spec["height"]
+
+
+def test_the_false_discovery_line_runs_the_width_of_the_panel() -> None:
+    figure = volcano(differential(count=60), ["GENE1"])
+    assert figure is not None
+    line = next(layer for layer in figure.spec["layer"] if layer["mark"]["type"] == "rule")
+    assert line["encoding"]["x"] == {"value": 0}
+    assert line["encoding"]["x2"] == {"value": "width"}
+
+
+def test_two_names_at_the_same_height_are_written_one_above_and_one_below() -> None:
+    figure = volcano(differential(count=60), ["GENE1", "GENE2", "GENE3"])
+    assert figure is not None
+    placed = {
+        point["Label"]: point["Under"] for point in figure.spec["data"]["values"] if point["Label"]
+    }
+    assert len(placed) > 1
+    assert set(placed.values()) == {False, True}
+    text = next(layer for layer in figure.spec["layer"] if layer["mark"]["type"] == "text")
+    assert text["mark"]["dy"] == {"expr": "datum.Under ? 14 : -9"}
+
+
 def test_the_study_grid_keeps_a_column_for_a_run_that_agreed_with_nobody() -> None:
     """The gaps are the finding: a run naming nothing in common still gets its column."""
     shared = [
@@ -1775,3 +2091,93 @@ def test_diversity_spreads_each_group_over_its_own_band() -> None:
     for row in figure.spec["data"]["values"]:
         by_group.setdefault(row["Group"], []).append(row["Place"])
     assert by_group["case"] == by_group["control"]
+
+
+def _spread_result(count: int = 12, *, held: bool = False) -> dict[str, Any]:
+    return {
+        "dispersion": {
+            "test": "PERMDISP on distances to each group's centre, over the real axes",
+            "pseudo_f": 1.2,
+            "p_value": 0.31,
+            "permutations": 199,
+            "group_spread": {"case": 0.26, "control": 0.25},
+            "adjusted_for": ["batch"] if held else [],
+            "cell_centres": held,
+            "samples": [
+                {
+                    "sample_id": f"s{index}",
+                    "group": "case" if index % 2 else "control",
+                    "distance": 0.2 + index / 100,
+                    "level": ("first" if index % 3 else "second") if held else None,
+                }
+                for index in range(count)
+            ],
+        }
+    }
+
+
+def test_the_spread_figure_draws_every_sample_and_marks_each_group_mean() -> None:
+    figure = specs.group_spread(_spread_result())
+    assert figure is not None
+    assert len(figure.spec["data"]["values"]) == 12
+    marks = [layer["mark"]["type"] for layer in figure.spec["layer"]]
+    assert marks == ["point", "tick"]
+    assert figure.spec["layer"][1]["encoding"]["y"]["aggregate"] == "mean"
+    # Nothing is held still, so the colour would only repeat the x axis.
+    assert figure.spec["encoding"]["color"]["field"] == "Group"
+    assert figure.spec["encoding"]["color"]["legend"] is None
+    assert renders(figure.spec) > 5000
+
+
+def test_the_spread_figure_colours_by_the_covariate_that_was_held_still() -> None:
+    figure = specs.group_spread(_spread_result(held=True))
+    assert figure is not None
+    assert figure.spec["encoding"]["color"]["field"] == "Level"
+    assert figure.spec["encoding"]["color"]["title"] == "batch"
+    assert "its own group and covariate level" in figure.spec["title"]["subtitle"][0]
+    assert "drawn within the covariate" in figure.note
+    assert renders(figure.spec) > 5000
+
+
+def test_a_handful_of_samples_is_not_drawn_as_a_spread() -> None:
+    assert specs.group_spread(_spread_result(5)) is None
+    assert specs.group_spread({}) is None
+
+
+def _screen_result(count: int = 20, flagged: int = 3) -> dict[str, Any]:
+    return {
+        "contamination_screen": [
+            {
+                "taxon_id": f"OTU{index:03d}",
+                "sample_share": 0.001 * (index + 1),
+                # The flagged ones hold a larger share of a blank; the rest are in none at all,
+                # which is the zero the figure has to place on a logarithmic axis.
+                "blank_share": 0.2 if index < flagged else 0.0,
+                "share_ratio": 20.0 if index < flagged else 0.001,
+                "prevalence_score": 0.001 if index < flagged else 1.0,
+                "suspect": index < flagged,
+            }
+            for index in range(count)
+        ]
+    }
+
+
+def test_the_contamination_figure_draws_every_taxon_and_floors_the_absent_ones() -> None:
+    figure = specs.contamination_screen(_screen_result())
+    assert figure is not None
+    values = figure.spec["data"]["values"]
+    assert len(values) == 20
+    assert sum(1 for value in values if value["Called"] == "Suspected") == 3
+    absent = [value for value in values if value["Taxon"] == "OTU019"]
+    assert absent[0]["In blanks"] == 1e-6, "a zero cannot be drawn on a log axis"
+    assert "3 of them flagged" in figure.spec["title"]["subtitle"][0]
+    assert "floor of 1e-06" in figure.note
+    # One line a decade: a log axis draws a gridline at every minor tick otherwise.
+    assert figure.spec["encoding"]["x"]["axis"]["values"][0] == pytest.approx(1e-6)
+    equal = figure.spec["layer"][0]["data"]["values"]
+    assert equal[0]["In samples"] == equal[0]["In blanks"]
+
+
+def test_the_contamination_figure_is_not_drawn_without_a_screen() -> None:
+    assert specs.contamination_screen({}) is None
+    assert specs.contamination_screen(_screen_result(count=4)) is None

@@ -26,14 +26,20 @@ from nexus.engines.imaging.analysis import (
     segment,
 )
 from nexus.engines.imaging.illumination import (
+    CROWDED,
+    LEAST_IMAGES_TO_ESTIMATE,
+    FieldEstimate,
     Illumination,
     block_means,
     correct_illumination,
+    estimate_field,
+    field_blocks,
     gain_field,
     unevenness,
 )
 from nexus.engines.imaging.schemas import (
     ChannelReport,
+    GrowthOverFrames,
     ImageReport,
     ImagingConfig,
     ImagingResult,
@@ -41,12 +47,18 @@ from nexus.engines.imaging.schemas import (
     ObjectMeasurement,
     ObjectTrack,
 )
-from nexus.engines.imaging.tracking import MIN_TRACK_FRAMES, link
+from nexus.engines.imaging.tracking import (
+    MIN_TRACK_FRAMES,
+    Track,
+    growth_over_frames,
+    link,
+)
 from nexus.engines.reporting import (
     BANNER,
     bullets,
     dataset_section,
     escape,
+    many,
     number,
     reproducibility_section,
     table,
@@ -126,15 +138,55 @@ def _lineage_lines(parsed: ImagingResult) -> list[str]:
     """Only where divisions were followed, and always with the caveat: this is what the pixels
     did, and two objects that touched and parted look the same as one that divided.
     """
-    if not parsed.divisions_seen and not parsed.joins_seen:
+    if not parsed.divisions_seen and not parsed.joins_seen and not parsed.came_back_seen:
         return []
     return [
         f"{parsed.divisions_seen} tracks begin where an object became two, and "
         f"{parsed.joins_seen} end where two became one, counting only the frames where the "
         "areas either side agreed within a third. Each is a reading of the pixels. An object "
-        "that was lost for a frame and found beside its neighbour, and two objects that touched "
-        "and parted, both look exactly like a division here, so read the pair of tracks before "
-        "believing one.",
+        "that was lost for a frame and found beside its neighbour looks exactly like a division "
+        "here, and so does a pair that touched and parted where the areas on the way out do not "
+        "match the ones that went in, so read the pair of tracks before believing one.",
+        "",
+    ] + (
+        [
+            f"{parsed.came_back_seen} tracks ran into another object and came out of it again "
+            "at the area they went in with, which is two objects touching rather than one "
+            "dividing, and they are carried on as the same track rather than counted as "
+            "divisions. On generated series that turned 13 false divisions in 15 touches into "
+            "1, at the price of one true division in sixteen read as a touch.",
+            "",
+        ]
+        if parsed.came_back_seen
+        else []
+    )
+
+
+def _growth_lines(parsed: ImagingResult) -> list[str]:
+    """What the objects' size did over the frames, if anything."""
+    growth = parsed.growth
+    if growth is None:
+        return []
+    rate = growth.median_area_per_frame_px
+    direction = "grew" if rate > 0 else "shrank"
+    in_microns = (
+        f" ({abs(growth.median_area_per_frame_um2):.2f} square micrometres a frame)"
+        if growth.median_area_per_frame_um2 is not None
+        else ""
+    )
+    return [
+        f"Each track's area was fitted against the frames it was seen in, which gives one rate "
+        f"per object and {growth.tracks} of them here. The median object {direction} by "
+        f"{abs(rate):.2f} pixels of area a frame{in_microns}, and over the tracks that rate "
+        f"differs from nothing with p = {growth.p_value:.3g}. The track is the unit, not the "
+        "frame: a track's areas are one object measured again and again, and counting them "
+        "separately would call a rate real in any cohort large enough."
+        + (
+            " Objects touching the edge of the frame were kept, and one drifting out of view "
+            "shrinks as it goes, which is a rate this fit cannot tell from a real one."
+            if not parsed.excluded_border_objects
+            else ""
+        ),
         "",
     ]
 
@@ -157,9 +209,17 @@ def _track_lines(parsed: ImagingResult) -> list[str]:
         f"{float(np.median(steps)):.2f} pixels between frames, and the median track has a "
         f"displacement {float(np.median(straight)):.0%} of the distance it travelled, so a "
         "straightness near 1 is directed movement and one near 0 is an object staying put while "
-        "noise moves its measured centre.",
+        "noise moves its measured centre."
+        + (
+            f" The file holds its channels and its moments in one stack, so the frames followed "
+            f"are the moments of channel {parsed.frames_channel}; the other channels are the "
+            "same moments in another stain."
+            if parsed.frames_channel is not None
+            else ""
+        ),
         "",
         *_lineage_lines(parsed),
+        *_growth_lines(parsed),
         *table(
             [
                 "Image",
@@ -316,13 +376,14 @@ class ImagingEngine:
         images: Sequence[_Seen],
         inputs: EngineInputs,
         imaging: Imaging,
-    ) -> tuple[list[ObjectTrack], int, int, int, int]:
+    ) -> tuple[list[ObjectTrack], int, int, int, int, int, GrowthOverFrames | None]:
         """Track objects through each time series. The loader only gives one plane, so the frames
         are read again here.
         """
         if not config.track_objects:
-            return [], 0, 0, 0, 0
-        if imaging.planes_are is not StackAxis.TIME:
+            return [], 0, 0, 0, 0, 0, None
+        lapse = imaging.moments_per_channel is not None
+        if imaging.planes_are is not StackAxis.TIME and not lapse:
             raise InvalidInputError(
                 "Following objects between frames needs a stack whose planes are moments. "
                 f"The manifest says its planes are {imaging.planes_are.value}, and an object "
@@ -337,14 +398,19 @@ class ImagingEngine:
                 [{"code": "no_stacks"}],
             )
         found: list[ObjectTrack] = []
+        # Every track of every gallery, because the growth question is about the objects and
+        # not about one field of view.
+        every: list[Track] = []
+        seen_scales: list[float | None] = []
         total = 0
         divisions = 0
+        came_back = 0
         joins = 0
         for image in series:
             path = inputs.files.get(image.name)
             if path is None:
                 continue
-            frames = read_planes(path)
+            frames = read_planes(path, imaging=imaging, channel=config.segmentation_channel or 0)
             centroids: list[NDArray[np.float64]] = []
             areas: list[NDArray[np.float64]] = []
             for plane in frames:
@@ -380,8 +446,11 @@ class ImagingEngine:
                 if track.length >= MIN_TRACK_FRAMES
             ]
             total += len(tracks)
+            every.extend(tracks)
+            seen_scales.append(scale)
             divisions += sum(1 for track in tracks if track.parent is not None)
             joins += sum(1 for track in tracks if track.merged_into is not None)
+            came_back += sum(1 for track in tracks if track.paused)
             found.extend(
                 ObjectTrack(
                     image=image.name,
@@ -393,16 +462,57 @@ class ImagingEngine:
                     mean_step_px=track.mean_step,
                     straightness=track.straightness,
                     mean_area_px=track.mean_area,
+                    area_per_frame_px=track.area_per_frame,
                     mean_step_um=track.mean_step * scale if scale is not None else None,
                     rows=list(track.rows),
                     columns=list(track.columns),
+                    areas=[float(area) for area in track.areas],
+                    seen_in=[int(frame) for frame in track.frames],
                     parent=track.parent,
                     merged_into=track.merged_into,
+                    paused_frames=len(track.paused),
                 )
                 for track in tracks
             )
         found.sort(key=lambda track: (-track.frames, track.image, track.identifier))
-        return found[:_REPORTED_TRACKS], total, len(series), divisions, joins
+        measured = growth_over_frames(every)
+        scales = {scale for scale in seen_scales if scale is not None}
+        growth = (
+            GrowthOverFrames(
+                tracks=measured.tracks,
+                median_area_per_frame_px=measured.median,
+                mean_area_per_frame_px=measured.mean,
+                statistic=measured.statistic,
+                p_value=measured.p_value,
+                median_area_per_frame_um2=measured.median * next(iter(scales)) ** 2
+                if len(scales) == 1 and None not in seen_scales
+                else None,
+            )
+            if measured is not None
+            else None
+        )
+        return found[:_REPORTED_TRACKS], total, len(series), divisions, joins, came_back, growth
+
+    def _estimated_field(self, inputs: EngineInputs, reading: list[str]) -> FieldEstimate | None:
+        """Read a flat field off the images themselves, a pass before the measuring one.
+
+        Each image is reduced to block means and dropped again, so this costs a second read of
+        the files but no more memory than one image (decision 222).
+        """
+        collected: list[list[NDArray[np.float64]]] = []
+        shape: tuple[int, int] | None = None
+        for image in stream_images(inputs.manifest, inputs.files, []):
+            planes = list(image.channel_pixels) or [image.pixels]
+            collected.append(field_blocks(planes))
+            shape = image.shape
+        if not collected or shape is None:
+            return None
+        found = estimate_field(collected, shape)
+        reading.append(
+            f"A flat field was estimated from {found.images} images, as the median of each "
+            f"block over the set."
+        )
+        return found
 
     def run(self, config: ImagingConfig, inputs: EngineInputs) -> EngineOutput:
         inputs.report_stage("loading")
@@ -419,6 +529,17 @@ class ImagingEngine:
         gains: tuple[NDArray[np.float64], ...] = ()
         illumination_clipped = 0
         illumination_images = 0
+        estimated: FieldEstimate | None = None
+        if config.estimate_flat_field:
+            if flat is not None and config.use_flat_field:
+                reading.append(
+                    f"The dataset carries the flat field {flat.name}, so that was used and "
+                    "nothing was estimated from the images."
+                )
+            else:
+                estimated = self._estimated_field(inputs, reading)
+                if estimated is not None and estimated.usable:
+                    gains = estimated.gains
 
         inputs.report_stage("segmentation")
         reports: list[ImageReport] = []
@@ -455,6 +576,10 @@ class ImagingEngine:
                 if not gains:
                     gains = gain_field(flat, dark, max(len(image.channel_pixels), 1), image.shape)
                 image, over = correct_illumination(image, gains, dark)
+                illumination_clipped += over
+                illumination_images += 1
+            elif estimated is not None and estimated.usable and gains:
+                image, over = correct_illumination(image, gains, None)
                 illumination_clipped += over
                 illumination_images += 1
             image, clipped = self._unmixed(config, image)
@@ -561,6 +686,18 @@ class ImagingEngine:
                 profile_channel=profile_channel,
             )
             if flat is not None and gains
+            else Illumination(
+                flat_field="",
+                dark_field=None,
+                unevenness=tuple(unevenness(plane) for plane in gains),
+                clipped_pixels=illumination_clipped,
+                corrected_images=illumination_images,
+                profile=block_means(gains[profile_channel]),
+                profile_channel=profile_channel,
+                estimated=True,
+                crowding=estimated.crowding,
+            )
+            if estimated is not None and estimated.usable and gains
             else None
         )
         channel_count = len(background)
@@ -590,7 +727,7 @@ class ImagingEngine:
         ]
 
         inputs.report_stage("tracking")
-        tracks, track_total, tracked_images, divisions, joins = self._follow(
+        tracks, track_total, tracked_images, divisions, joins, came_back, growth = self._follow(
             config, seen, inputs, imaging
         )
 
@@ -644,18 +781,59 @@ class ImagingEngine:
                 f"{len(stated)} of {len(seen)} images state an exposure or a gain, so the "
                 "settings cannot be divided out of all of them."
             )
+        if growth is not None and not config.exclude_border_objects:
+            warnings.append(
+                "The objects' size was followed through the frames while objects touching the "
+                "edge of a frame were kept. One drifting out of view shrinks as it goes, and "
+                "that reads as a rate: on generated series with nothing growing, keeping them "
+                "called a change in 2 galleries of 8 against none in 24 with them left out. "
+                "Set exclude_border_objects to read the rate on objects that stayed in view."
+            )
+        if estimated is not None and not estimated.usable:
+            warnings.append(
+                "No flat field was estimated from the images, so the intensities are as the "
+                + (
+                    f"detector wrote them. Only {estimated.images} images were read and an "
+                    f"estimate needs {LEAST_IMAGES_TO_ESTIMATE}: below that the median is "
+                    "noisier than the unevenness it is meant to measure."
+                    if estimated.images < LEAST_IMAGES_TO_ESTIMATE
+                    else f"detector wrote them. {estimated.crowding:.0%} of the field's blocks "
+                    f"were bright in more than half the images, over the {CROWDED:.0%} this "
+                    "allows, so the median there holds the objects rather than the lighting. "
+                    "Photograph a blank field of view and register it as a flat field."
+                )
+            )
+        if illumination is not None and illumination.estimated:
+            warnings.append(
+                "The flat field was estimated from the images, not photographed. What it divides "
+                "out is the lighting and anything else that held still across the set, a "
+                "background of its own included, which it cannot tell apart: on generated images "
+                "it put an edge object's brightness back to within a per cent of a middle one's, "
+                "and over-corrected by 7 per cent where the background had a slope of its own, "
+                "against 19 per cent uncorrected."
+            )
         if illumination is not None:
+            field_name = (
+                "The estimated flat field"
+                if illumination.estimated
+                else f"The flat field {illumination.flat_field}"
+            )
             worst = max(illumination.unevenness)
             if worst >= 0.5:
                 warnings.append(
-                    f"The illumination varied by {worst:.0%} of its own mean across the field, so "
+                    f"{field_name} varies by {worst:.0%} of its own mean across the field, so "
                     "before correction the same object read very differently depending on where "
                     "in the frame it sat. Anything measured from images taken before the field "
                     "was photographed carries that difference."
+                    if not illumination.estimated
+                    else f"{field_name} varies by {worst:.0%} of its own mean across the frame. "
+                    "That is the lighting together with whatever else held still across the "
+                    "images, which an estimate cannot separate, so read it as the size of the "
+                    "correction and not as a measurement of the instrument."
                 )
             elif worst < _EVEN_ILLUMINATION:
                 warnings.append(
-                    f"The flat field {illumination.flat_field} varies by only {worst:.1%} across "
+                    f"{field_name} varies by only {worst:.1%} across "
                     "the field, so the illumination was already even and dividing by it changed "
                     "little beyond adding the field's own noise."
                 )
@@ -761,6 +939,14 @@ class ImagingEngine:
                     "division came back and about one call in seven was something else, usually "
                     "an object lost for a frame and found beside a neighbour. Look at the pair "
                     "of tracks before calling it a division."
+                )
+            if came_back:
+                warnings.append(
+                    f"{came_back} tracks ran into another object and came out of it again at "
+                    "the area they went in with, so they are carried on as the same track "
+                    "rather than counted as a division. Their steps across the frames they "
+                    "were out of sight for cover more than one frame, and a track that went in "
+                    "and never came out is still read as two objects becoming one."
                 )
             straight = float(np.median([track.straightness for track in tracks]))
             if straight > 0.8 and not config.predict_motion:
@@ -881,8 +1067,16 @@ class ImagingEngine:
                 track_count=track_total,
                 divisions_seen=divisions,
                 joins_seen=joins,
+                came_back_seen=came_back,
                 maximum_step_px=config.maximum_step_px if config.track_objects else None,
+                frames_channel=(
+                    config.segmentation_channel or 0
+                    if tracked_images and imaging.moments_per_channel is not None
+                    else None
+                ),
                 tracks=tracks,
+                growth=growth,
+                excluded_border_objects=config.exclude_border_objects,
                 images=reports,
                 objects=measurements[:_REPORTED_OBJECTS],
                 comparisons=comparisons,
@@ -893,6 +1087,8 @@ class ImagingEngine:
                 else 0,
                 flat_field=illumination.flat_field if illumination else None,
                 dark_field=illumination.dark_field if illumination else None,
+                estimated_field=illumination.estimated if illumination else False,
+                field_crowding=estimated.crowding if estimated is not None else None,
                 illumination_unevenness=list(illumination.unevenness) if illumination else [],
                 illumination_clipped_pixels=illumination.clipped_pixels if illumination else 0,
                 illumination_profile=illumination.profile if illumination else [],
@@ -982,7 +1178,17 @@ class ImagingEngine:
                 [
                     "## Illumination",
                     "",
-                    f"Every image was divided by the flat field {escape(parsed.flat_field or '')}"
+                    (
+                        "Every image was divided by a flat field read off the images themselves, "
+                        f"the median of each block over the set. {parsed.field_crowding:.0%} of "
+                        "those blocks were bright in more than half the images, which is inside "
+                        "what the estimate allows; above that it would be the objects' shadow "
+                        "rather than the lighting. What it divides out is the lighting and "
+                        "anything else that held still across the set."
+                        if parsed.estimated_field
+                        else f"Every image was divided by the flat field "
+                        f"{escape(parsed.flat_field or '')}"
+                    )
                     + (
                         f", with the dark field {escape(parsed.dark_field)} subtracted first"
                         if parsed.dark_field
@@ -1008,7 +1214,7 @@ class ImagingEngine:
                         ]
                     ),
                 ]
-                if parsed.flat_field
+                if parsed.flat_field or parsed.estimated_field
                 else []
             ),
             "## Images",
@@ -1066,7 +1272,8 @@ class ImagingEngine:
             *_track_lines(parsed),
             "## Group comparison",
             "",
-            f"{len(significant)} measures differ at a false discovery rate of 5%."
+            f"{many(len(significant), 'measure')} of {len(parsed.comparisons)} differ at a "
+            "false discovery rate of 5%. Strongest first, so the ones that passed are at the top."
             if parsed.comparisons
             else "No group comparison was requested.",
             "",
@@ -1082,7 +1289,9 @@ class ImagingEngine:
                             number(item.p_value),
                             number(item.q_value),
                         ]
-                        for item in parsed.comparisons
+                        # Sorted, because the sentence above says how many passed and an
+                        # unsorted table leaves the reader to work out which ones they were.
+                        for item in sorted(parsed.comparisons, key=lambda row: row.q_value)
                     ],
                 )
                 if parsed.comparisons

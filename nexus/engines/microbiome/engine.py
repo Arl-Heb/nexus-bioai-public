@@ -17,15 +17,18 @@ from nexus.engines.base import EngineConfig, EngineInputs, EngineOutput
 from nexus.engines.linearmodel import design_matrix, effect_table
 from nexus.engines.microbiome.analysis import (
     EXHAUSTIVE_PAIRS,
+    LEAST_IN_A_CELL,
     added_term,
     bias_corrected,
     bias_corrected_model,
     bias_corrected_one_way,
     bray_curtis,
+    carry_over_confounding,
     centred_log_ratio,
     composition,
     concentration_contamination,
     contamination,
+    crossover,
     dispersion,
     evenness,
     gradient_permanova,
@@ -46,12 +49,14 @@ from nexus.engines.microbiome.analysis import (
     repeated_measures,
     shannon,
     simpson,
+    stratum_imbalance,
     welch,
 )
 from nexus.engines.microbiome.contaminants import SOURCE, is_reported_contaminant
 from nexus.engines.microbiome.schemas import (
     CompositionBlock,
     ConcentrationSuspect,
+    ContaminationPoint,
     CrossedFactors,
     Dispersion,
     DiversityComparison,
@@ -66,6 +71,7 @@ from nexus.engines.microbiome.schemas import (
     RankSummary,
     SampleComposition,
     SampleDiversity,
+    SampleSpread,
     SeparationPair,
     SuspectedContaminant,
     TaxonDifference,
@@ -77,12 +83,18 @@ from nexus.engines.reporting import (
     bullets,
     dataset_section,
     escape,
+    many,
     number,
     reproducibility_section,
     table,
 )
 
 _REPORTED_ROWS = 50
+_TANGLED_SEQUENCES = 0.6
+_TANGLED_COVARIATE = 0.7
+"""Above this share of a condition explained by what came before it, the sequences are too
+tangled to read much from: a rotation of one order measures 0.82, and sequences drawn per
+subject 0.12 to 0.43."""
 _SIGNIFICANT = 0.05
 # A follow-up over every pair of groups grows with the taxa it covers, so it is capped.
 _FOLLOWED_TAXA = 200
@@ -93,13 +105,18 @@ _FOLLOWED_PAIRS = 15
 # sample count. Past this it is skipped rather than made to wait.
 _DISPERSION_LIMIT = 1500
 _LARGE_NEGATIVE_EIGENVALUES = 0.1
-# One group's median depth over the other's, past which rare taxa start to differ for that reason
-# alone: measured on real data, false findings turn up in 6% of runs at 1.28 and 16% at 1.45.
+# Doubtful taxa named in the result. More than this and the list is the report; the count of all
+# of them is carried beside it either way.
 _REPORTED_CONTAMINANTS = 50
+# Share of the scored taxa the blanks may doubt before the screen is saying more about the blanks
+# than about the kit.
+_SCREEN_DOUBTS_TOO_MUCH = 0.25
 # Groups of unplaced taxa named in the result. More than this and the list is the report.
 _REPORTED_UNPLACED = 25
 # Fewer samples than this in a group inside one level, and the comparison there says nothing.
 _MIN_LEVEL_SAMPLES = 3
+# One group's median depth over the other's, past which rare taxa start to differ for that reason
+# alone: measured on real data, false findings turn up in 6% of runs at 1.28 and 16% at 1.45.
 _UNEVEN_DEPTH = 1.25
 # Subjects measured in every group that a paired comparison needs before it will run.
 _MINIMUM_PAIRS = 3
@@ -152,8 +169,27 @@ LIMITATIONS = [
     "Over more than two conditions the repeated-measures test asks only whether the conditions "
     "differ at all, and the follow-up says which pairs. The order they were measured in is used "
     "only where the run says the groups are named in that order, and a carry-over from one "
-    "condition into the next is not modelled either way.",
+    "condition into the next is modelled only where the run names the period each sample "
+    "belongs to.",
 ]
+_CROSSOVER_LIMITATION = (
+    "The conditions are compared with what the period before left behind held constant, which "
+    "needs the subjects to have taken them in different orders. Only the condition immediately "
+    "before is carried: an effect that lasts two periods, or one that depends on the condition "
+    "it is carried into, is not modelled. Ignoring the carry-over altogether pulls the condition "
+    "effect towards nothing, measured at a fifth of a planted effect where the carry-over was "
+    "four fifths its size."
+)
+_TWO_PERIOD_LIMITATION = (
+    "The conditions are compared with what the two periods before left behind held constant. "
+    "An effect lasting longer than that, or one that depends on the condition it is carried "
+    "into, is still not modelled: a term per ordered pair of conditions leaves the design "
+    "short of full rank, and where the carry-over does depend on where it lands this "
+    "overstates the condition by six to eight per cent on generated cohorts. Holding two "
+    "periods costs precision where only one lingers: "
+    "on generated cohorts of ten subjects over four conditions the condition effect's spread "
+    "went from 0.20 to 0.24."
+)
 
 
 def _comparison(
@@ -330,7 +366,14 @@ def _contaminant_lines(parsed: MicrobiomeResult) -> list[str]:
     return [
         "## What the blanks hold",
         "",
-        f"{parsed.blank_count} negative controls were read. A taxon is listed when it makes up "
+        f"{parsed.blank_count} negative controls were read, and "
+        f"{many(parsed.suspected_contaminant_count, 'taxon', 'taxa')} came out doubtful"
+        + (
+            f", the {len(parsed.suspected_contaminants)} most doubtful of them below."
+            if len(parsed.suspected_contaminants) < parsed.suspected_contaminant_count
+            else "."
+        )
+        + " A taxon is listed when it makes up "
         "a larger share of a blank's reads than of a sample's, or when it is present in more "
         "of the blanks than of the samples. Nothing here was removed from the comparison: a "
         "low-biomass community really can share taxa with the kit, and which is which is a "
@@ -378,7 +421,13 @@ def _concentration_lines(parsed: MicrobiomeResult) -> list[str]:
         "taxon that was really in the sample does. The p-value is for the falling line fitting "
         "no better than the flat one, so a small value is the evidence for contamination. This "
         "asks nothing of the blanks, and it can see a taxon that reached every sample, which the "
-        "blanks cannot. Nothing here was removed from the comparison.",
+        "blanks cannot. Nothing here was removed from the comparison."
+        + (
+            f" {many(parsed.concentration_suspect_count, 'taxon', 'taxa')} came out doubtful, the "
+            f"{len(parsed.concentration_suspects)} most doubtful of them below."
+            if len(parsed.concentration_suspects) < parsed.concentration_suspect_count
+            else ""
+        ),
         "",
         *table(
             ["Taxon", "In samples", "Fitted slope", "p"],
@@ -463,16 +512,38 @@ def _gradient_lines(parsed: MicrobiomeResult) -> list[str]:
     ]
 
 
+# Enough to see where the cloud of ordinary taxa sits without carrying a whole table of them.
+_SCREENED_TAXA = 2_000
+
+
+def _screen_points(
+    scores: pd.DataFrame, flagged: pd.Index, cap: int = _SCREENED_TAXA
+) -> list[ContaminationPoint]:
+    """Every taxon the blanks scored, most doubtful first, so a reader can see the separation."""
+    ordered = scores.sort_values("share_ratio", ascending=False).head(cap)
+    return [
+        ContaminationPoint(
+            taxon_id=str(taxon),
+            sample_share=float(row["sample_share"]),
+            blank_share=float(row["blank_share"]),
+            share_ratio=float(row["share_ratio"]),
+            prevalence_score=float(row["prevalence_score"]),
+            suspect=taxon in flagged,
+        )
+        for taxon, row in ordered.iterrows()
+    ]
+
+
 def _suspected(
     config: MicrobiomeConfig, counts: pd.DataFrame, blanks: pd.DataFrame
-) -> list[SuspectedContaminant]:
+) -> tuple[list[SuspectedContaminant], list[ContaminationPoint]]:
     """Most doubtful first. Nothing is removed."""
     scores = contamination(counts, blanks)
     suspect = scores[
         (scores["share_ratio"] >= config.blank_share_ratio)
         | (scores["prevalence_score"] <= config.blank_prevalence_score)
     ]
-    return [
+    named = [
         SuspectedContaminant(
             taxon_id=str(taxon),
             sample_prevalence=float(row["sample_prevalence"]),
@@ -485,6 +556,7 @@ def _suspected(
         )
         for taxon, row in suspect.sort_values("share_ratio", ascending=False).iterrows()
     ]
+    return named, _screen_points(scores, suspect.index)
 
 
 def _concentration_suspects(
@@ -819,6 +891,61 @@ def _factor_lines(parsed: MicrobiomeResult) -> list[str]:
     ]
 
 
+def _dispersion_lines(spread: Dispersion | None) -> list[str]:
+    if spread is None:
+        return ["The spread comparison was not run on this many samples."]
+    lines = []
+    if spread.adjusted_for:
+        lines.append(
+            "A covariate held by different shares of each group moves where samples sit, which a "
+            "free draw reads as spread, so the labels are drawn within "
+            + ", ".join(spread.adjusted_for)
+            + (
+                " and the distance is to the centre of the sample's own group and level."
+                if spread.cell_centres
+                else ". Some group and level cells hold too few samples for a centre of their "
+                "own, so the distance is measured to the group's."
+            )
+        )
+        lines.append("")
+    lines.append(
+        f"{spread.test}: pseudo-F {number(spread.pseudo_f, 2)}, "
+        f"p {number(spread.p_value)}. Mean distance to its own centre: "
+        + ", ".join(
+            f"{escape(name)} {number(value, 3)}" for name, value in spread.group_spread.items()
+        )
+        + "."
+    )
+    return lines
+
+
+def _dispersion_strata(
+    config: MicrobiomeConfig,
+    metadata: pd.DataFrame,
+    samples: pd.Index,
+    codes: NDArray[np.int64],
+    blocks: NDArray[np.int64] | None,
+) -> tuple[NDArray[np.int64] | None, bool]:
+    """The covariate levels to hold still in the spread test, and whether each group-and-level cell
+    holds enough samples to be given its own centre.
+    """
+    if blocks is not None or not config.categorical_covariates:
+        return None, False
+    values = metadata.loc[samples, list(config.categorical_covariates)]
+    strata = np.asarray(
+        pd.factorize(pd.MultiIndex.from_frame(values))[0],
+        dtype=np.int64,
+    )
+    if len(np.unique(strata)) < 2 or len(np.unique(strata)) >= len(strata):
+        return None, False
+    cells = [
+        int(((codes == group) & (strata == stratum)).sum())
+        for group in np.unique(codes)
+        for stratum in np.unique(strata)
+    ]
+    return strata, all(size == 0 or size >= LEAST_IN_A_CELL for size in cells)
+
+
 def _permutation_note(by_subject: bool, paired_design: bool) -> str:
     if paired_design:
         return ", permuted inside each subject"
@@ -849,6 +976,54 @@ def _condition_order(config: MicrobiomeConfig, named: Sequence[str]) -> list[int
         return None
     places = {str(name): index for index, name in enumerate(named)}
     return [places[name] for name in config.condition_order]
+
+
+def _crossover_periods(
+    config: MicrobiomeConfig,
+    metadata: pd.DataFrame,
+    subjects: pd.Series,
+    groups: pd.Series,
+    frames: Mapping[str, pd.DataFrame],
+) -> NDArray[np.int64] | None:
+    """Where each condition sits in each subject's own sequence, as the crossover model wants it.
+
+    The column may hold visit numbers, dates or anything that sorts; what the model uses is the
+    order, so each subject's values are ranked.
+    """
+    if config.period_column is None:
+        return None
+    if config.period_column not in metadata.columns:
+        raise InvalidInputError(
+            f"The metadata has no column {config.period_column!r}",
+            [{"code": "no_period_column", "column": config.period_column}],
+        )
+    levels = list(frames)
+    order = list(frames[levels[0]].index)
+    stated = metadata[config.period_column].reindex(subjects.index)
+    places = np.zeros((len(order), len(levels)), dtype=int)
+    for row, subject in enumerate(order):
+        mine = {}
+        for level_index, level in enumerate(levels):
+            chosen = (subjects == subject) & (groups.reindex(subjects.index) == level)
+            values = sorted({str(item) for item in stated[chosen].dropna().tolist()})
+            if len(values) != 1:
+                raise InvalidInputError(
+                    f"Subject {subject!r} says {len(values)} different periods for condition "
+                    f"{level!r} in {config.period_column!r}. A crossover needs one period per "
+                    "condition per subject.",
+                    [{"code": "period_unclear", "subject": str(subject), "condition": level}],
+                )
+            mine[level_index] = values[0]
+        if len(set(mine.values())) != len(levels):
+            raise InvalidInputError(
+                f"Subject {subject!r} took two conditions in the same period according to "
+                f"{config.period_column!r}, so their order cannot be read.",
+                [{"code": "period_repeated", "subject": str(subject)}],
+            )
+        ranked = sorted(range(len(levels)), key=lambda index: mine[index])
+        for place, level_index in enumerate(ranked):
+            places[row, level_index] = place
+    return places
 
 
 def _paired_frames(
@@ -1121,6 +1296,7 @@ class MicrobiomeEngine:
                 )
 
         paired_design = config.design == "paired"
+        tangled = 0.0
         dropped: list[str] = []
         if paired_design:
             counts, groups, dropped = _complete_subjects(config, metadata, counts, groups)
@@ -1303,7 +1479,7 @@ class MicrobiomeEngine:
         )
         within = _within_levels(config, factors, metadata, counts.index, distances, codes, blocks)
 
-        suspected = _suspected(config, counts, blanks) if blanks is not None else []
+        suspected, screened = _suspected(config, counts, blanks) if blanks is not None else ([], [])
         doubtful = {item.taxon_id for item in suspected}
         by_concentration = _concentration_suspects(config, metadata, counts)
         falling = {item.taxon_id for item in by_concentration}
@@ -1491,9 +1667,18 @@ class MicrobiomeEngine:
             elif corrected_across is not None:
                 across = corrected_across
             elif paired_design and subjects is not None:
-                across = repeated_measures(
-                    list(by_group.values()), order=_condition_order(config, list(by_group))
-                )
+                places = _crossover_periods(config, metadata, subjects, groups, by_group)
+                if places is not None:
+                    across = crossover(
+                        list(by_group.values()),
+                        places,
+                        carry_over_periods=config.carry_over_periods,
+                    )
+                    tangled = carry_over_confounding(places)
+                else:
+                    across = repeated_measures(
+                        list(by_group.values()), order=_condition_order(config, list(by_group))
+                    )
             else:
                 across = one_way(list(by_group.values()))
             spare = [
@@ -1522,6 +1707,14 @@ class MicrobiomeEngine:
                 beyond_trend_p_value=(
                     float(row["beyond_trend_p_value"]) if "beyond_trend_p_value" in row else None
                 ),
+                carry_over_p_value=(
+                    float(row["carry_over_p_value"]) if "carry_over_p_value" in row else None
+                ),
+                carry_over_fraction=(
+                    float(row["carry_over_explained_fraction"])
+                    if "carry_over_explained_fraction" in row
+                    else None
+                ),
                 draw_spread=float(row["draw_spread"]) if "draw_spread" in row else None,
                 explained_spread=(
                     float(row["explained_spread"]) if "explained_spread" in row else None
@@ -1545,9 +1738,13 @@ class MicrobiomeEngine:
         ]
 
         spread: Dispersion | None = None
+        spread_notes: list[str] = []
         if len(counts) <= _DISPERSION_LIMIT:
             keeps_negative = config.dispersion_space == "with_negative"
-            spread_f, spread_p, spread_means, negative_share = dispersion(
+            # A paired design already draws within subjects, which holds a covariate of theirs
+            # still as well as stratifying would, so only an unpaired run stratifies here.
+            strata, cells = _dispersion_strata(config, metadata, counts.index, codes, blocks)
+            spread_f, spread_p, spread_means, negative_share, away = dispersion(
                 distances,
                 codes,
                 config.permutations,
@@ -1555,13 +1752,22 @@ class MicrobiomeEngine:
                 blocks,
                 paired_design,
                 keeps_negative,
+                strata,
+                cells,
             )
             spread = Dispersion(
-                test="PERMDISP on distances to each group's centre"
+                test="PERMDISP on distances to each group's"
+                + (" and covariate's" if cells else "")
+                + " centre"
                 + (
                     ", over the real and imaginary axes both"
                     if keeps_negative
                     else ", over the real axes"
+                )
+                + (
+                    f", drawing labels within {', '.join(config.categorical_covariates)}"
+                    if strata is not None
+                    else ""
                 )
                 + _permutation_note(subjects is not None, paired_design),
                 pseudo_f=spread_f,
@@ -1573,7 +1779,35 @@ class MicrobiomeEngine:
                 },
                 negative_share=negative_share,
                 keeps_negative=keeps_negative,
+                adjusted_for=list(config.categorical_covariates) if strata is not None else [],
+                cell_centres=cells,
+                samples=[
+                    SampleSpread(
+                        sample_id=str(sample),
+                        group=str(group),
+                        distance=float(value),
+                        level=(
+                            " / ".join(
+                                str(metadata.loc[sample, name])
+                                for name in config.categorical_covariates
+                            )
+                            if strata is not None
+                            else None
+                        ),
+                    )
+                    for sample, group, value in zip(counts.index, groups, away, strict=True)
+                ],
             )
+            if strata is not None:
+                imbalance = stratum_imbalance(codes, strata)
+                if imbalance > _TANGLED_COVARIATE:
+                    spread_notes.append(
+                        f"{', '.join(config.categorical_covariates)} nearly follows the grouping "
+                        f"({imbalance:.0%} of one level sits in one group), so holding it still "
+                        "leaves little of the spread comparison to make. On generated cohorts a "
+                        "mild planted difference was called 27 times in 40 at that imbalance, "
+                        "against 38 where the covariate was balanced."
+                    )
         separation_pairs: list[SeparationPair] = []
         if len(config.groups) > 2 and config.post_hoc and p_value < config.post_hoc_q:
             pairs = len(config.groups) * (len(config.groups) - 1) // 2
@@ -1632,7 +1866,7 @@ class MicrobiomeEngine:
                     if pd.notna(row["p_value"]) and pd.notna(row["effect_size"])
                 ]
 
-        warnings = list(reading)
+        warnings = [*reading, *spread_notes]
         if pooled_subjects:
             warnings.append(
                 f"The {config.taxon_test.replace('_', ' ')} test pools each subject's samples "
@@ -1679,6 +1913,33 @@ class MicrobiomeEngine:
                 + " then ".join(config.condition_order)
                 + " is this run's assertion, not something the counts carry."
             )
+        if config.period_column and tangled > _TANGLED_SEQUENCES:
+            warnings.append(
+                "These sequences leave the carry-over and the condition almost the same term: "
+                f"{tangled:.0%} of a condition can be accounted for by what came before it and "
+                "the subjects alone, which is what a rotation of one order does. The comparison "
+                "still runs, and on generated cohorts a design like this called a planted effect "
+                "in 1% of the taxa where sequences drawn per subject called it in 52%."
+            )
+        if config.period_column:
+            carried = [
+                item
+                for item in found
+                if item.carry_over_p_value is not None and item.carry_over_p_value < _SIGNIFICANT
+            ]
+            warnings.append(
+                f"The conditions were compared as a crossover, by the period each sample belongs "
+                f"to in {config.period_column!r}. What the period before left behind accounts for "
+                f"something in {len(carried)} of the {len(found)} taxa that differ between the "
+                "conditions, and in all of them the condition effect is the one with that held "
+                "constant. "
+                + (
+                    "The two periods before are carried, which is for an effect that outlasts "
+                    "one period and costs precision where none does."
+                    if config.carry_over_periods == 2
+                    else "Only the condition immediately before is carried."
+                )
+            )
         suspect = [item for item in found if item.reported_contaminant]
         if suspect:
             share = float(
@@ -1718,6 +1979,19 @@ class MicrobiomeEngine:
                     f"{len(doubted)} of the {len(significant)} taxa the comparison calls are "
                     "among "
                     "them, so those findings rest on reads the blanks also hold."
+                )
+            # A screen that doubts a large share of everything it scored is describing the blank,
+            # not the kit. Blanks drawn from the same community as the samples doubt 3-12% of the
+            # taxa; blanks holding a few hundred reads spread evenly doubt more than 40%.
+            scored = len(counts.columns)
+            if scored and len(suspected) >= _SCREEN_DOUBTS_TOO_MUCH * scored:
+                warnings.append(
+                    f"The blanks make {len(suspected)} of the {scored} taxa they could "
+                    "score doubtful. A blank read too shallowly looks like this as much as a "
+                    "dirty kit does, because a handful of reads spread across many taxa is a "
+                    "large share of a blank and a small share of a sample. Compare the depth of "
+                    "the blanks with the depth of the samples before reading the list as "
+                    "contamination."
                 )
         crossing = [
             item
@@ -1833,9 +2107,12 @@ class MicrobiomeEngine:
                     r_squared=r_squared,
                 ),
                 blank_count=0 if blanks is None else len(blanks),
+                contamination_screen=screened,
                 suspected_contaminants=suspected[:_REPORTED_CONTAMINANTS],
+                suspected_contaminant_count=len(suspected),
                 concentration_column=config.concentration_column,
                 concentration_suspects=by_concentration[:_REPORTED_CONTAMINANTS],
+                concentration_suspect_count=len(by_concentration),
                 gradients=gradients,
                 factors=factors,
                 rank_summary=rank_summary,
@@ -1875,7 +2152,13 @@ class MicrobiomeEngine:
                         else "Welch's t-test"
                         if len(config.groups) == 2
                         else (
-                            "repeated-measures analysis of variance over "
+                            "a crossover model over "
+                            f"{len(config.groups)} conditions, carrying the subject, the "
+                            "condition and the condition of the period before, with "
+                            f"{config.groups[0]} and {config.groups[1]} also described side by "
+                            "side"
+                            if config.period_column
+                            else "repeated-measures analysis of variance over "
                             f"{len(config.groups)} conditions measured in the same subjects, "
                             "Greenhouse-Geisser corrected, with "
                             f"{config.groups[0]} and {config.groups[1]} also described side by "
@@ -1927,7 +2210,16 @@ class MicrobiomeEngine:
                     ),
                 ],
                 warnings=warnings,
-                limitations=LIMITATIONS,
+                limitations=(
+                    [
+                        *LIMITATIONS,
+                        _TWO_PERIOD_LIMITATION
+                        if config.carry_over_periods == 2
+                        else _CROSSOVER_LIMITATION,
+                    ]
+                    if config.period_column
+                    else LIMITATIONS
+                ),
             )
         )
 
@@ -2020,8 +2312,7 @@ class MicrobiomeEngine:
                     "The difference and its p-value come from a linear model adjusted for "
                     + ", ".join(parsed.adjusted_for)
                     + ". The group means beside them are the unadjusted ones, so the two can be "
-                    "compared. The separation and diversity tests carry the same covariates; "
-                    "the dispersion test does not, so a difference in spread is unadjusted.",
+                    "compared. The separation and diversity tests carry the same covariates.",
                     "",
                 ]
                 if parsed.adjusted_for
@@ -2044,17 +2335,7 @@ class MicrobiomeEngine:
             ),
             "## Spread",
             "",
-            (
-                f"{parsed.dispersion.test}: pseudo-F {number(parsed.dispersion.pseudo_f, 2)}, "
-                f"p {number(parsed.dispersion.p_value)}. Mean distance to its own centre: "
-                + ", ".join(
-                    f"{escape(name)} {number(value, 3)}"
-                    for name, value in parsed.dispersion.group_spread.items()
-                )
-                + "."
-                if parsed.dispersion is not None
-                else "The spread comparison was not run on this many samples."
-            ),
+            *_dispersion_lines(parsed.dispersion),
             "",
             "## Which groups separate",
             "",

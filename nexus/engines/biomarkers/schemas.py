@@ -22,9 +22,9 @@ class FeatureSpace(StrEnum):
 
 
 class BiomarkerConfig(EngineConfig):
-    label_column: Label
-    positive_class: Label
-    negative_class: Label
+    label_column: Label = Field(description="Metadata column holding the group each sample is in")
+    positive_class: Label = Field(description="Value in that column counted as the case group")
+    negative_class: Label = Field(description="Value counted as the comparison group")
     feature_space: FeatureSpace = Field(
         default=FeatureSpace.FEATURE,
         description=(
@@ -35,10 +35,19 @@ class BiomarkerConfig(EngineConfig):
         ),
     )
     models: list[ModelName] = Field(
-        default=["logistic_regression", "random_forest", "gradient_boosting"], min_length=1
+        default=["logistic_regression", "random_forest", "gradient_boosting"],
+        min_length=1,
+        description="Classifiers to fit; each is reported on the same held-out samples",
     )
-    test_fraction: float = Field(default=0.25, ge=0.1, le=0.5)
-    cv_folds: int = Field(default=5, ge=2, le=10)
+    test_fraction: float = Field(
+        default=0.25,
+        ge=0.1,
+        le=0.5,
+        description="Share of the samples held back and not seen by any fitting or selection",
+    )
+    cv_folds: int = Field(
+        default=5, ge=2, le=10, description="Folds of the cross-validation on the fitting samples"
+    )
     model_covariates: bool = Field(
         default=False,
         description=(
@@ -75,13 +84,37 @@ class BiomarkerConfig(EngineConfig):
     subgroup_columns: list[Label] = Field(
         default=[], max_length=10, description="Metadata columns to report held-out metrics by"
     )
-    false_discovery_rate: float = Field(default=0.05, gt=0, lt=1)
-    bootstrap_samples: int = Field(default=1000, ge=100, le=5000)
-    permutation_repeats: int = Field(default=20, ge=5, le=100)
+    false_discovery_rate: float = Field(
+        default=0.05,
+        gt=0,
+        lt=1,
+        description="Share of the reported features allowed to be false, controlled by Benjamini "
+        "and Hochberg",
+    )
+    bootstrap_samples: int = Field(
+        default=1000,
+        ge=100,
+        le=5000,
+        description="Resamples behind each interval; more narrows nothing, it steadies the ends",
+    )
+    permutation_repeats: int = Field(
+        default=20,
+        ge=5,
+        le=100,
+        description="Times the labels are shuffled to see what this data scores with no signal "
+        "in it",
+    )
     logistic_alpha: float = Field(default=1.0, gt=0, le=1e6, description="L2 penalty strength")
-    forest_trees: int = Field(default=300, ge=10, le=2000)
-    boosting_rounds: int = Field(default=100, ge=10, le=1000)
-    seed: int = Field(default=0, ge=0, le=2**32 - 1)
+    forest_trees: int = Field(default=300, ge=10, le=2000, description="Trees in the random forest")
+    boosting_rounds: int = Field(
+        default=100, ge=10, le=1000, description="Boosting rounds in the gradient boosting model"
+    )
+    seed: int = Field(
+        default=0,
+        ge=0,
+        le=2**32 - 1,
+        description="Seed for the splits, the resampling and the models; same seed, same answer",
+    )
 
     @model_validator(mode="after")
     def _distinct(self) -> "BiomarkerConfig":
@@ -111,8 +144,10 @@ class ScoreMatching(BaseModel):
 
 
 class ExternalValidationConfig(EngineConfig):
-    model_id: UUID
-    subgroup_columns: list[Label] = Field(default=[], max_length=10)
+    model_id: UUID = Field(description="The finished run whose model is to be tried on this cohort")
+    subgroup_columns: list[Label] = Field(
+        default=[], max_length=10, description="Metadata columns to report the metrics by as well"
+    )
     label_column: Label | None = Field(
         default=None,
         description="Column holding the label here, when this cohort names it differently",
@@ -147,8 +182,12 @@ class ExternalValidationConfig(EngineConfig):
             "the result a measure of recall rather than of generalisation"
         ),
     )
-    bootstrap_samples: int = Field(default=1000, ge=100, le=5000)
-    seed: int = Field(default=0, ge=0, le=2**32 - 1)
+    bootstrap_samples: int = Field(
+        default=1000, ge=100, le=5000, description="Resamples behind each interval"
+    )
+    seed: int = Field(
+        default=0, ge=0, le=2**32 - 1, description="Seed for the resampling; same seed, same answer"
+    )
 
 
 class Quantiles(BaseModel):
@@ -164,7 +203,16 @@ class SampleQuality(BaseModel):
     missing_fraction: float
     zero_fraction: float
     median_expression: float
-    outlier: bool
+    outlier: bool = Field(
+        description="This sample's median value sits more than 3.5 modified z-scores from the "
+        "cohort's, by Iglewicz and Hoaglin's rule. A sample to look at, not one to drop"
+    )
+
+
+class GroupBatchCount(BaseModel):
+    batch: str
+    group: str
+    samples: int
 
 
 class QualityReport(BaseModel):
@@ -178,6 +226,9 @@ class QualityReport(BaseModel):
     feature_mean_distribution: Quantiles
     feature_sd_distribution: Quantiles
     batch_label_association: float | None = Field(description="Cramér's V; 1 is confounded")
+    group_batch_counts: list[GroupBatchCount] = Field(
+        default=[], description="Samples in each batch and group; empty when no batch is named"
+    )
     samples: list[SampleQuality]
     issues: list[Issue]
 

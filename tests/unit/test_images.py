@@ -520,3 +520,57 @@ def test_a_metadata_table_that_is_not_a_table_is_refused(tmp_path: Path) -> None
         document = manifest_document(["a.png"], metadata=True)
         result = check_images(DatasetManifest.model_validate(document), paths)
         assert code in [error.code for error in result.errors], code
+
+
+def test_a_vendor_file_beside_the_gallery_gives_back_the_scale_the_export_lost(
+    tmp_path: Path,
+) -> None:
+    from tests.unit.test_imagescale import _czi
+
+    names = ["a.tif", "b.tif"]
+    pixels = (np.random.default_rng(3).random((SIZE, SIZE)) * 1000).astype(np.uint16)
+    for name in names:
+        tifffile.imwrite(tmp_path / name, pixels)
+    _czi(tmp_path, metres=8.0e-8)
+    document = manifest_document(names, metadata=False)
+    document["files"].append({"name": "stack.czi", "role": FileRole.SCALE_SOURCE.value})
+    manifest = DatasetManifest.model_validate(document)
+    paths = {file.name: tmp_path / file.name for file in manifest.files}
+
+    images = load_images(manifest, paths)
+    assert [image.pixel_size_um for image in images] == [pytest.approx(0.08)] * 2
+    assert {image.scale_source for image in images} == {"CZI metadata"}
+
+
+def test_an_image_that_states_its_own_scale_keeps_it_and_the_disagreement_is_said(
+    tmp_path: Path,
+) -> None:
+    from tests.unit.test_imagescale import _czi
+
+    tifffile.imwrite(
+        tmp_path / "a.tif",
+        (np.random.default_rng(4).random((SIZE, SIZE)) * 1000).astype(np.uint16),
+        resolution=(10_000.0, 10_000.0),
+        resolutionunit="CENTIMETER",
+    )
+    _czi(tmp_path, metres=8.0e-8)
+    document = manifest_document(["a.tif"], metadata=False)
+    document["files"].append({"name": "stack.czi", "role": FileRole.SCALE_SOURCE.value})
+    manifest = DatasetManifest.model_validate(document)
+    paths = {file.name: tmp_path / file.name for file in manifest.files}
+
+    notices: list[str] = []
+    images = list(stream_images(manifest, paths, notices))
+    assert images[0].pixel_size_um == pytest.approx(1.0)
+    assert images[0].scale_source == "TIFF resolution tag"
+    assert any("0.08" in notice and "image's own is used" in notice for notice in notices)
+
+
+def test_only_one_vendor_file_may_sit_beside_a_gallery(tmp_path: Path) -> None:
+    document = manifest_document(["a.tif"], metadata=False)
+    document["files"] += [
+        {"name": "one.czi", "role": FileRole.SCALE_SOURCE.value},
+        {"name": "two.czi", "role": FileRole.SCALE_SOURCE.value},
+    ]
+    with pytest.raises(ValidationError, match="scale_source"):
+        DatasetManifest.model_validate(document)

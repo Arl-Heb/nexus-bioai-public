@@ -12,10 +12,15 @@ from nexus.datasets.synthetic import SyntheticConfig, SyntheticDataset, generate
 from nexus.engines.base import EngineInputs
 from nexus.engines.survival.analysis import (
     SEPARATION_LIMIT,
+    _censoring_correction,
+    _censoring_weights,
     _event_residuals,
+    _fine_gray_coefficients,
     _partial,
+    _subdistribution_scores,
     approximate_break_p_value,
     baseline_cumulative_hazard,
+    censoring_hazards,
     counting_process,
     cox,
     cumulative_incidence,
@@ -26,6 +31,7 @@ from nexus.engines.survival.analysis import (
     period_hazards,
     proportional_hazards,
     robust_covariance,
+    sandwich_variance,
     score_residuals,
     score_test,
     search_period_break,
@@ -1386,6 +1392,159 @@ def test_the_engine_fits_the_risk_of_the_event_itself(tmp_path: Path) -> None:
     assert "that is not a contradiction" in report
 
 
+def test_the_engine_says_when_one_censoring_curve_is_not_enough(tmp_path: Path) -> None:
+    """The setting is no use to anyone who does not know they need it, so the run says so."""
+    data = cohort(subjects=400, features=20)
+    predictors, times, events, competing = _leaning_cohort(len(data.metadata), 2, -2.0)
+    data.metadata["time_to_event"] = times.round(3)
+    data.metadata["outcome"] = np.where(
+        events == 1, "relapse", np.where(competing == 1, "other death", "alive")
+    )
+    data.metadata["exposure"] = predictors[:, 0].round(4)
+    settings: dict[str, object] = {
+        "event_column": "outcome",
+        "event_value": "relapse",
+        "competing_values": ["other death"],
+        "numeric_covariates": ["exposure"],
+        "subdistribution": True,
+        "subdistribution_resamples": 0,
+        "screen_features": False,
+        "test_assumption": False,
+    }
+
+    shared = run(data, tmp_path, **settings)
+    assert any("Being censored depends on 'exposure'" in note for note in shared.warnings)
+    assert any("censoring_model to cox" in note for note in shared.warnings)
+
+    modelled = run(data, tmp_path, **(settings | {"censoring_model": "cox"}))
+    assert any("their own censoring curve" in note for note in modelled.warnings)
+    assert not any("Being censored depends on" in note for note in modelled.warnings)
+    bent = shared.subdistribution
+    straight = modelled.subdistribution
+    assert bent is not None
+    assert straight is not None
+    assert bent.effects[0].hazard_ratio is not None
+    assert straight.effects[0].hazard_ratio is not None
+    # This one cohort is not the measurement; decision 218 is. It only has to move the right way.
+    assert abs(straight.effects[0].hazard_ratio - 2.0) < abs(bent.effects[0].hazard_ratio - 2.0)
+
+
+def _reversing_cohort(
+    people: int, seed: int, leaning: float, turn: float = 0.6
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.int64], NDArray[np.int64]]:
+    """Censoring that leans one way early and the other way late, so no one coefficient fits it.
+
+    The censoring hazard is exp(k z) until ``turn`` and exp(-k z) after it, sampled by inverting
+    the piecewise cumulative hazard.
+    """
+    predictors, times, events, competing = _subdistribution_cohort(people, seed, censor=1.0)
+    generator = np.random.default_rng(5000 + seed)
+    drawn = generator.exponential(1.0, size=people)
+    early = np.exp(leaning * predictors[:, 0])
+    late = np.exp(-leaning * predictors[:, 0])
+    lost_at = np.where(drawn <= turn * early, drawn / early, turn + (drawn - turn * early) / late)
+    kept = times <= lost_at
+    return (
+        predictors,
+        np.minimum(times, lost_at),
+        ((events == 1) & kept).astype(np.int64),
+        ((competing == 1) & kept).astype(np.int64),
+    )
+
+
+def test_the_censoring_check_knows_a_curve_that_holds_still_from_one_that_does_not() -> None:
+    """The Cox censoring model buys each person their own curve, but still says the censoring
+    hazard ratio holds still. Measured over twelve cohorts of 400: censoring that leans on the
+    predictor the same way throughout is called at p<0.05 once; censoring that reverses halfway
+    is called twelve times out of twelve.
+    """
+    steady = [
+        censoring_hazards(*_leaning_cohort(400, seed, 1.0), ["exposure"]) for seed in range(1, 13)
+    ]
+    reversing = [
+        censoring_hazards(*_reversing_cohort(400, seed, 1.0), ["exposure"]) for seed in range(1, 13)
+    ]
+    assert all(check is not None for check in steady + reversing)
+    called = sum(1 for check in steady if check is not None and check.p_value[0] < 0.05)
+    caught = sum(1 for check in reversing if check is not None and check.p_value[0] < 0.05)
+    assert called <= 2
+    assert caught >= 11
+
+
+def test_with_nobody_censored_there_is_no_censoring_model_to_check() -> None:
+    predictors, times, events, competing = _subdistribution_cohort(200, 5, censor=1e6)
+    assert censoring_hazards(predictors, times, events, competing) is None
+
+
+def test_the_run_says_when_the_censoring_model_it_weighted_by_does_not_hold(
+    tmp_path: Path,
+) -> None:
+    """A censoring model is not a free pass: where its own ratio moved, the weights rest on a
+    number that describes no part of the follow-up, and the run says so rather than implying the
+    model settled the matter.
+    """
+    data = cohort(subjects=400, features=20)
+    predictors, times, events, competing = _reversing_cohort(len(data.metadata), 3, 1.5)
+    data.metadata["time_to_event"] = times.round(3)
+    data.metadata["outcome"] = np.where(
+        events == 1, "relapse", np.where(competing == 1, "other death", "alive")
+    )
+    data.metadata["exposure"] = predictors[:, 0].round(4)
+
+    result = run(
+        data,
+        tmp_path,
+        event_column="outcome",
+        event_value="relapse",
+        competing_values=["other death"],
+        numeric_covariates=["exposure"],
+        subdistribution=True,
+        subdistribution_resamples=0,
+        censoring_model="cox",
+        screen_features=False,
+        test_assumption=False,
+    )
+
+    found = result.subdistribution
+    assert found is not None
+    assert found.censoring_model == "cox"
+    check = found.censoring_check
+    assert check is not None
+    assert check.terms[0].name == "exposure"
+    assert check.terms[0].p_value < 0.01
+    assert any("did not hold still over the follow-up" in note for note in result.warnings)
+
+
+def test_a_shared_censoring_curve_is_not_checked_because_it_assumes_nothing(
+    tmp_path: Path,
+) -> None:
+    data = cohort(subjects=200, features=20)
+    predictors, times, events, competing = _reversing_cohort(len(data.metadata), 4, 1.5)
+    data.metadata["time_to_event"] = times.round(3)
+    data.metadata["outcome"] = np.where(
+        events == 1, "relapse", np.where(competing == 1, "other death", "alive")
+    )
+    data.metadata["exposure"] = predictors[:, 0].round(4)
+
+    result = run(
+        data,
+        tmp_path,
+        event_column="outcome",
+        event_value="relapse",
+        competing_values=["other death"],
+        numeric_covariates=["exposure"],
+        subdistribution=True,
+        subdistribution_resamples=0,
+        screen_features=False,
+        test_assumption=False,
+    )
+
+    found = result.subdistribution
+    assert found is not None
+    assert found.censoring_model == "kaplan_meier"
+    assert found.censoring_check is None
+
+
 def test_a_subdistribution_model_needs_the_events_that_compete() -> None:
     with pytest.raises(ValidationError, match="needs competing_values"):
         SurvivalConfig(time_column="t", event_column="e", subdistribution=True)
@@ -1676,6 +1835,202 @@ def test_the_sandwich_interval_agrees_with_the_bootstrap_it_replaces() -> None:
     assert float(plain.upper[0] - plain.lower[0]) == pytest.approx(quick_width, rel=0.25)
 
 
+def _leaning_cohort(
+    people: int, seed: int, leaning: float
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.int64], NDArray[np.int64]]:
+    """Fine and Gray's construction again, but censored on a clock that leans on the predictor."""
+    predictors, times, events, competing = _subdistribution_cohort(people, seed, censor=1.0)
+    generator = np.random.default_rng(1000 + seed)
+    lost_at = generator.exponential(np.exp(leaning * predictors[:, 0]), size=people)
+    kept = times <= lost_at
+    return (
+        predictors,
+        np.minimum(times, lost_at),
+        ((events == 1) & kept).astype(np.int64),
+        ((competing == 1) & kept).astype(np.int64),
+    )
+
+
+def test_a_censoring_model_takes_the_bend_out_of_the_weights() -> None:
+    """One curve for everyone is what the weights assume. Where being censored depends on the
+    predictor, that assumption bends the estimate itself, which no interval accounts for.
+    """
+    truth = np.log(2.0)
+    shared: list[float] = []
+    modelled: list[float] = []
+    for seed in range(12):
+        predictors, times, events, competing = _leaning_cohort(400, seed, -2.0)
+        first, _, _ = _fine_gray_coefficients(predictors, times, events, competing)
+        second, _, _ = _fine_gray_coefficients(predictors, times, events, competing, "cox")
+        shared.append(float(first[0]))
+        modelled.append(float(second[0]))
+    # Measured over 120 cohorts: the shared curve reads a ratio of 2 as 1.76, the model as 2.02.
+    assert abs(float(np.mean(shared)) - truth) > 0.05
+    assert abs(float(np.mean(modelled)) - truth) < 0.05
+    assert abs(float(np.mean(modelled)) - truth) < abs(float(np.mean(shared)) - truth)
+
+
+def test_where_censoring_leans_on_nothing_the_two_models_agree() -> None:
+    """And the model costs nothing where it is not needed, which is what makes it safe to offer."""
+    predictors, times, events, competing = _subdistribution_cohort(400, 3, censor=1.0)
+    shared, _, _ = _fine_gray_coefficients(predictors, times, events, competing)
+    modelled, _, _ = _fine_gray_coefficients(predictors, times, events, competing, "cox")
+
+    assert float(modelled[0]) == pytest.approx(float(shared[0]), rel=0.05)
+
+
+def test_the_one_pass_interval_leaves_the_shared_curve_term_out_rather_than_guessing_it() -> None:
+    """The term is written for one shared curve, so with a censoring model it is left out and
+    said so. Asking for it anyway is still refused, rather than quietly approximated.
+
+    Measured over 240 cohorts of 300 with censoring leaning on the predictor: the interval
+    covers a planted ratio 231 times, at the bootstrap's own width.
+    """
+    SurvivalConfig(
+        time_column="t",
+        event_column="e",
+        event_value="relapse",
+        competing_values=["other death"],
+        subdistribution=True,
+        numeric_covariates=["age"],
+        censoring_model="cox",
+        subdistribution_interval="sandwich",
+    )
+    with pytest.raises(ValidationError, match="unless subdistribution is on"):
+        SurvivalConfig(time_column="t", event_column="e", censoring_model="cox")
+    predictors, times, events, competing = _subdistribution_cohort(200, 4)
+    beta, information, _ = _fine_gray_coefficients(predictors, times, events, competing)
+    with pytest.raises(ValueError, match="one shared curve"):
+        sandwich_variance(
+            predictors,
+            times,
+            events,
+            competing,
+            beta,
+            information,
+            censoring_model="cox",
+        )
+
+
+def test_the_one_pass_interval_under_a_censoring_model_lands_where_the_bootstrap_does() -> None:
+    """Two ways of pricing the same fit, on cohorts where the censoring leans on the predictor.
+
+    Measured over eight cohorts of 400 a row: bootstrap 0.104 against the one pass 0.102 with
+    the censoring leaning one way, 0.115 against 0.116 the other.
+    """
+    truth = np.log(2.0)
+    for leaning in (1.0, -1.0):
+        covered = 0
+        widths: list[tuple[float, float]] = []
+        for seed in range(1, 5):
+            predictors, times, events, competing = _leaning_cohort(400, seed, leaning)
+            one_pass = fine_gray(
+                predictors,
+                times,
+                events,
+                competing,
+                resamples=0,
+                interval="sandwich",
+                censoring_model="cox",
+            )
+            drawn = fine_gray(
+                predictors,
+                times,
+                events,
+                competing,
+                resamples=120,
+                censoring_model="cox",
+                seed=5,
+            )
+            covered += int(one_pass.lower[0] <= truth <= one_pass.upper[0])
+            widths.append(
+                (
+                    float(one_pass.upper[0] - one_pass.lower[0]),
+                    float(drawn.upper[0] - drawn.lower[0]),
+                )
+            )
+            assert one_pass.interval == "sandwich"
+        assert covered >= 3
+        one, many = (float(np.mean(value)) for value in zip(*widths, strict=True))
+        assert abs(one - many) < 0.25 * many
+
+
+def _censoring_parts(
+    predictors: NDArray[np.float64],
+    times: NDArray[np.float64],
+    events: NDArray[np.int64],
+    competing: NDArray[np.int64],
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """The two halves of the sandwich's meat: score rows and the censoring term."""
+    beta, _, _ = _fine_gray_coefficients(predictors, times, events, competing)
+    failures = np.unique(times[events == 1])
+    censoring = _censoring_weights(predictors, times, events, competing, failures, "kaplan_meier")
+    return (
+        _subdistribution_scores(predictors, times, events, competing, beta, censoring),
+        _censoring_correction(predictors, times, events, competing, beta, censoring),
+    )
+
+
+def test_the_censoring_term_is_spent_on_the_people_it_came_from() -> None:
+    """An influence function has to sum to zero, or it is shifting the estimate, not its spread."""
+    predictors, times, events, competing = _subdistribution_cohort(300, 1, censor=1.0)
+    _, extra = _censoring_parts(predictors, times, events, competing)
+
+    assert float(np.abs(extra.sum())) < 1e-9
+    assert float(np.abs(extra).max()) > 0.0
+
+
+def test_with_nobody_censored_there_is_no_censoring_term() -> None:
+    """Nothing was estimated, so nothing is owed: the sandwich is the score rows alone."""
+    predictors, times, events, competing = _subdistribution_cohort(300, 2, censor=1.0)
+    everybody = times < np.inf
+    events = np.where(events + competing == 0, 1, events)[everybody]
+    predictors, times, competing = predictors[everybody], times[everybody], competing[everybody]
+    _, extra = _censoring_parts(predictors, times, events, competing)
+
+    assert float(np.abs(extra).max()) == 0.0
+
+
+def test_censoring_that_leans_on_the_predictor_makes_the_term_bigger() -> None:
+    """What the term exists for: the curve is one curve for everyone, so a predictor that moves
+    the censoring is where taking it as known costs the most.
+    """
+    sizes: list[float] = []
+    for leaning in (0.0, 1.5):
+        shares: list[float] = []
+        for seed in range(6):
+            generator = np.random.default_rng(seed)
+            predictors, times, events, competing = _subdistribution_cohort(400, seed, censor=1.0)
+            # Re-censor on a clock that leans on the predictor, keeping everything else.
+            leaning_at = generator.exponential(np.exp(leaning * predictors[:, 0]), size=len(times))
+            kept = times <= leaning_at
+            observed = np.minimum(times, leaning_at)
+            score, extra = _censoring_parts(
+                predictors, observed, (events == 1) & kept, (competing == 1) & kept
+            )
+            shares.append(float(np.sqrt((extra**2).mean()) / np.sqrt((score**2).mean())))
+        sizes.append(float(np.mean(shares)))
+    # Measured 2% against 4% of the score rows; the interval moves by under a per cent either way.
+    assert sizes[1] > sizes[0] * 1.5
+
+
+def test_the_censoring_term_barely_moves_the_interval() -> None:
+    """Why it is worth having and why it was not missed: it is the published estimator, and on
+    these cohorts it changes the standard error in the third decimal.
+    """
+    predictors, times, events, competing = _subdistribution_cohort(400, 5, censor=0.4)
+    beta, information, _ = _fine_gray_coefficients(predictors, times, events, competing)
+    without = sandwich_variance(
+        predictors, times, events, competing, beta, information, censoring_term=False
+    )
+    with_term = sandwich_variance(
+        predictors, times, events, competing, beta, information, censoring_term=True
+    )
+
+    assert float(np.sqrt(with_term[0, 0])) == pytest.approx(float(np.sqrt(without[0, 0])), rel=0.02)
+    assert float(np.sqrt(with_term[0, 0])) != float(np.sqrt(without[0, 0]))
+
+
 def _subdistribution_cohort(
     people: int, seed: int, *, share: float = 0.6, censor: float = 4.0
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.int64], NDArray[np.int64]]:
@@ -1920,3 +2275,90 @@ def test_the_approximate_break_p_value_still_errs_upward_deep_in_its_tail() -> N
     # It has to fall as the statistic grows, or none of the above means anything.
     falling = [approximate_break_p_value(value) for value in (2.0, 5.0, 9.0, 13.0, 20.0)]
     assert falling == sorted(falling, reverse=True)
+
+
+def test_the_break_bound_holds_on_clocks_that_are_not_exponential() -> None:
+    """Decision 203 ended by naming the null it had not tried. These pairs come from 3,000 null
+    cohorts of 200 people under each of five less tidy clocks (decision 232): the statistic at
+    which that null's own simulated tail sits, against what the formula says there.
+    """
+    measured = {
+        "a hazard climbing with the clock": [(0.100, 5.290), (0.050, 6.503), (0.010, 9.573)],
+        "a hazard falling with it": [(0.100, 5.267), (0.050, 6.595), (0.010, 9.630)],
+        "two kinds of person, fast and slow": [(0.100, 5.207), (0.050, 6.579), (0.010, 9.597)],
+        "censoring leaning on the predictor": [(0.100, 5.247), (0.050, 6.357), (0.010, 9.795)],
+        "times to the nearest month": [(0.100, 4.087), (0.050, 5.258), (0.010, 7.556)],
+    }
+    for null, pairs in measured.items():
+        for simulated, statistic in pairs:
+            approximate = approximate_break_p_value(statistic)
+            assert approximate > simulated, f"{null}: {statistic} reads below {simulated}"
+            assert approximate < simulated * 10, f"{null}: {statistic} is useless at {simulated}"
+
+    # Ties are the one that moves: the same simulated tail sits at a much smaller statistic,
+    # because tied event times leave the search fewer candidates to choose between.
+    tied = approximate_break_p_value(4.087)
+    untied = approximate_break_p_value(5.290)
+    assert tied > untied * 1.5
+
+
+def _refused(data: SyntheticDataset, tmp_path: Path, **changes: object) -> str:
+    with pytest.raises(InvalidInputError) as raised:
+        run(data, tmp_path, **changes)
+    return str(raised.value)
+
+
+def test_a_covariate_the_metadata_does_not_hold_is_named(tmp_path: Path) -> None:
+    data = cohort(subjects=40, features=20)
+    assert "'age'" in _refused(data, tmp_path, numeric_covariates=["age"])
+    assert "'site'" in _refused(data, tmp_path, categorical_covariates=["site"])
+    assert "'who'" in _refused(data, tmp_path, subject_column="who")
+    assert "'arm'" in _refused(data, tmp_path, group_column="arm")
+
+
+def test_a_numeric_covariate_that_is_not_numeric_is_refused(tmp_path: Path) -> None:
+    data = cohort(subjects=40, features=20)
+    data.metadata["dose"] = ["high"] * len(data.metadata)
+    assert "not numeric for every sample" in _refused(data, tmp_path, numeric_covariates=["dose"])
+
+
+def test_a_grouping_covariate_has_to_group(tmp_path: Path) -> None:
+    data = cohort(subjects=40, features=20)
+    data.metadata["site"] = ["one"] * len(data.metadata)
+    assert "has one level" in _refused(data, tmp_path, categorical_covariates=["site"])
+
+    data.metadata["site"] = [f"s{index}" for index in range(len(data.metadata))]
+    message = _refused(data, tmp_path, categorical_covariates=["site"])
+    assert "identifier rather than a grouping" in message
+
+
+def test_a_group_column_that_names_nothing_comparable_is_refused(tmp_path: Path) -> None:
+    data = cohort(subjects=40, features=20)
+    data.metadata["arm"] = ["only"] * len(data.metadata)
+    assert "holds one value" in _refused(data, tmp_path, group_column="arm")
+
+    data.metadata["arm"] = [f"arm{index % 8}" for index in range(len(data.metadata))]
+    assert "holds 8 values" in _refused(data, tmp_path, group_column="arm")
+
+    assert "No sample has 'missing'" in _refused(
+        data, tmp_path, group_column="arm", groups=["arm0", "missing"]
+    )
+
+
+def test_a_covariate_that_changes_has_to_be_a_number(tmp_path: Path) -> None:
+    data = cohort(subjects=40, features=20)
+    data.metadata["measured_at"] = 1.0
+    data.metadata["dose"] = "high"
+    message = _refused(
+        data, tmp_path, time_varying_covariates=["dose"], measurement_time_column="measured_at"
+    )
+    assert "carried as a number" in message
+
+    # And the column it is measured at has to exist, which is a different mistake.
+    assert "'when'" in _refused(
+        data, tmp_path, time_varying_covariates=["dose"], measurement_time_column="when"
+    )
+
+
+# The "a covariate that changes needs a subject column" refusal is not reachable from a generated
+# dataset: the manifest always states subject_id, and the config falls back to it.

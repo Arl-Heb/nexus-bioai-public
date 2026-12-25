@@ -270,3 +270,76 @@ def test_measure_large_image_reads_a_plate_in_tiles(
     written = pd.read_csv(objects)
     assert len(written) == planted
     assert {"area", "centroid_row", "centroid_column", "solidity"} <= set(written.columns)
+
+
+def test_measure_bleed_says_which_image_names_a_channel_it_cannot_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A stain column holding a word, not a channel number, is named rather than skipped."""
+    from tests.scientific.test_imaging import _controls
+
+    planted = np.array([[1.00, 0.08, 0.00], [0.30, 1.00, 0.05], [0.00, 0.12, 1.00]])
+    directory = tmp_path / "controls"
+    manifest, _, _ = _controls(directory, planted)
+    (directory / "manifest.json").write_text(manifest.model_dump_json(indent=1), encoding="utf-8")
+    table = next(directory.glob("*.csv"))
+    rows = pd.read_csv(table)
+    rows["stained_channel"] = rows["stained_channel"].astype(object)
+    rows.loc[0, "stained_channel"] = "green"
+    rows.to_csv(table, index=False)
+
+    with pytest.raises(SystemExit, match="not a channel number"):
+        run(monkeypatch, "measure-bleed", str(directory), "--stain-column", "stained_channel")
+
+
+def test_measure_large_image_falls_back_to_the_file_s_own_tiles_when_compressed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A compressed file cannot be memory-mapped, so it is decoded tile by tile instead."""
+    import tifffile
+
+    from tests.scientific.test_tiled_imaging import _planted
+
+    image, planted = _planted(700, 700, 40, 12, 9)
+    path = tmp_path / "plate.tif"
+    tifffile.imwrite(
+        path,
+        (image * 65535).astype(np.uint16),
+        photometric="minisblack",
+        tile=(256, 256),
+        compression="zlib",
+    )
+
+    run(monkeypatch, "measure-large-image", str(path), "--tile", "256", "--margin", "48")
+
+    printed = capsys.readouterr().out
+    assert "read through the file's own tiles" in printed
+    assert f"{planted} objects found" in printed
+
+
+def test_measure_large_image_says_which_objects_the_margin_was_too_narrow_for(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Objects wider than the margin are read again in a grown window, and counted either way."""
+    import tifffile
+
+    from tests.scientific.test_tiled_imaging import _planted
+
+    image, _ = _planted(600, 600, 12, 40, 4)
+    path = tmp_path / "plate.tif"
+    tifffile.imwrite(
+        path, (image * 65535).astype(np.uint16), photometric="minisblack", compression=None
+    )
+
+    run(monkeypatch, "measure-large-image", str(path), "--tile", "200", "--margin", "4")
+
+    printed = capsys.readouterr().out
+    assert "were read again in a window grown around each of them" in printed
+
+
+def test_index_entities_runs_against_the_database_and_says_what_it_found(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Nothing has finished here, so the count is zero; what is pinned is that it connects."""
+    run(monkeypatch, "index-entities")
+    assert "Indexed 0 named things from 0 finished runs" in capsys.readouterr().out

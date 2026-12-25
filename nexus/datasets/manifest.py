@@ -38,6 +38,7 @@ class FileRole(StrEnum):
     PROFILE_LIBRARY = "profile_library"
     FLAT_FIELD = "flat_field"
     DARK_FIELD = "dark_field"
+    SCALE_SOURCE = "scale_source"
 
 
 # Roles a modality may carry at most one of, beyond the ones it requires.
@@ -193,11 +194,22 @@ class Imaging(_Strict):
             "projection flattens the depths of each channel, and the channels stay channels."
         ),
     )
+    moments_per_channel: int | None = Field(
+        default=None,
+        ge=2,
+        le=100_000,
+        description=(
+            "How many moments each channel of the file holds, for a multi-channel time lapse. "
+            "The moments are not flattened, because a mean of a moving object is a smear: "
+            "'time_index' says which moment the still measurements are taken from, and object "
+            "tracking follows every moment of the channel it segments on."
+        ),
+    )
     plane_order: PlaneOrder = Field(
         default=PlaneOrder.CHANNEL_MAJOR,
         description=(
             "Whether the planes of such a file run channel by channel or depth by depth. Read "
-            "only with 'depths_per_channel' and ignored without it, because a manifest written "
+            "only with 'depths_per_channel' or 'moments_per_channel' and ignored without them, "
             "out and read back carries every field whether it means anything or not. There is "
             "no way to tell the two orders apart from the pixels, so the manifest has to say."
         ),
@@ -238,6 +250,22 @@ class Imaging(_Strict):
                 raise ValueError(
                     "a file holding channels and depths at once needs a projection over the "
                     "depths of each channel: set 'imaging.projection' to maximum, mean or plane"
+                )
+        if self.moments_per_channel is not None:
+            if self.depths_per_channel is not None:
+                raise ValueError(
+                    "a file cannot be split along depths and moments at once: that is three "
+                    "axes in one stack, and nothing here reads it. State the one the file holds."
+                )
+            if self.planes_are is not StackAxis.CHANNEL:
+                raise ValueError(
+                    "'moments_per_channel' describes a file whose planes are channels, each "
+                    "holding that many moments: set 'planes_are' to channel"
+                )
+            if self.time_index is None:
+                raise ValueError(
+                    "a multi-channel time lapse needs 'time_index' to say which moment the "
+                    "still measurements describe; the moments cannot be flattened into one"
                 )
         if self.channel_names and self.planes_are is not StackAxis.CHANNEL:
             raise ValueError(
@@ -308,13 +336,18 @@ class DatasetManifest(_Strict):
         if gallery:
             counts = Counter(file.role for file in self.files)
             # One flat field and one dark field are allowed. They aren't samples.
-            alone = {FileRole.SAMPLE_METADATA, FileRole.FLAT_FIELD, FileRole.DARK_FIELD}
+            alone = {
+                FileRole.SAMPLE_METADATA,
+                FileRole.FLAT_FIELD,
+                FileRole.DARK_FIELD,
+                FileRole.SCALE_SOURCE,
+            }
             extra = set(counts) - {gallery} - alone
             if extra or any(counts[role] > 1 for role in alone) or not counts[gallery]:
                 raise ValueError(
                     f"{modality} needs at least one {gallery} and at most one "
-                    f"{FileRole.SAMPLE_METADATA}, one {FileRole.FLAT_FIELD} and one "
-                    f"{FileRole.DARK_FIELD}"
+                    f"{FileRole.SAMPLE_METADATA}, one {FileRole.FLAT_FIELD}, one "
+                    f"{FileRole.DARK_FIELD} and one {FileRole.SCALE_SOURCE}"
                 )
             if counts[FileRole.DARK_FIELD] and not counts[FileRole.FLAT_FIELD]:
                 raise ValueError(

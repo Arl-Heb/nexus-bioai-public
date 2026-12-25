@@ -136,7 +136,7 @@ def _strands_called_paired(data: SyntheticStructures, directory: Path) -> tuple[
     data.write(directory)
     chains = load_structures(data.manifest, {name: directory / name for name in data.documents})
     stated = sum(len(_runs(chain.secondary or "", STRAND)) for chain in chains)
-    lone = sum(len(unpaired_strands(chain)) for chain in chains)
+    lone = sum(len(unpaired_strands(chain)[0]) for chain in chains)
     return stated, stated - lone
 
 
@@ -181,11 +181,9 @@ def test_the_pairing_rule_asks_for_residues_in_order_not_merely_close() -> None:
     """Two strands crossing at a right angle come close without pairing."""
     along = np.stack([np.zeros(10), np.zeros(10), np.arange(10) * 3.4], axis=1)
     across = np.stack([np.arange(10) * 3.4 - 15.0, np.full(10, 4.8), np.full(10, 15.0)], axis=1)
-    stacked = np.vstack([along, across])
-
-    assert _in_register(stacked, (0, 9), (10, 19)) < 3
+    assert _in_register(along, across) < 3
     beside = along + np.array([0.0, 4.8, 0.0])
-    assert _in_register(np.vstack([along, beside]), (0, 9), (10, 19)) >= 3
+    assert _in_register(along, beside) >= 3
 
 
 def run(data: SyntheticStructures, directory: Path, **changes: object) -> StructureResult:
@@ -382,6 +380,19 @@ def test_short_chains_are_flagged_against_the_threshold(tmp_path: Path) -> None:
     report = ProteinStructureEngine().render_report(result.model_dump(), data.manifest, _PROVENANCE)
     assert "TM (short)" in report
     assert "circular permutation" in report
+
+
+def test_the_short_chain_warning_is_given_whichever_way_residues_were_paired(
+    tmp_path: Path,
+) -> None:
+    """Sequence pairing is judged on the same TM-score threshold, so it needs the same warning.
+
+    A run that raises max_rmsd calls unrelated folds the same from a sequence alignment too: over
+    five cohorts of four generated folds, 2 of 12 reported pairs at max_rmsd 6.
+    """
+    data = generate_structures(SyntheticStructureConfig(families=2, members=1, seed=2))
+    result = run(data, tmp_path, pairing="sequence")
+    assert any("calibrated on whole domains" in warning for warning in result.warnings)
 
 
 def test_the_stated_helices_are_reported_beside_the_inferred_ones(tmp_path: Path) -> None:
@@ -683,3 +694,137 @@ def test_a_permutation_is_reported_even_where_the_ordered_alignment_scored_well(
         assert pair.tm_score >= 0.5
         assert pair.same_fold
     assert all(pair.circular_permutation_at is None for pair in quiet.pairs)
+
+
+def test_a_permutant_carrying_a_linker_is_still_found_and_still_named(tmp_path: Path) -> None:
+    """Decision 214 left the easy end: a permutant whose residues are only rearranged.
+
+    A real one joins its old termini with a stretch belonging to neither half. With a linker the
+    chain is longer than its parent and holds residues that pair with nothing, and the cut the
+    engine names is the linker's first residue, because nothing marks a linker as a linker.
+
+    Measured over ten seeds at each of three linker lengths: every permutant is
+    found, and the named residue sits four residues late wherever there is a linker at
+    all, against one residue early with none. The offset does not grow with the
+    linker, so it is the alignment's window and not the linker being swallowed.
+    """
+    for linker in (3, 6, 12):
+        data = generate_structures(
+            SyntheticStructureConfig(
+                families=1,
+                members=1,
+                permuted_members=1,
+                segments=5,
+                segment_length=14,
+                displacement=0.3,
+                seed=11,
+                permutation_linker=linker,
+            )
+        )
+        data.write(tmp_path / str(linker))
+        result = run(
+            data, tmp_path / f"run{linker}", pairing="structure", find_circular_permutations=True
+        )
+        name, join = next(iter(data.permutation_cuts.items()))
+        pair = next(
+            item
+            for item in result.pairs
+            if {item.first, item.second} == {f"{name[:-3]}000:A", f"{name}:A"}
+        )
+        assert pair.circular_permutation_at is not None
+        assert abs(pair.circular_permutation_at - join) <= 6, linker
+
+
+def test_a_cohort_asking_for_no_linker_is_the_one_it_always_was() -> None:
+    """The option draws nothing when it is 0, so every earlier cohort is unchanged."""
+    import hashlib
+
+    settings = {"families": 2, "members": 1, "permuted_members": 2, "seed": 5}
+    digests = []
+    for linker in (0, 6):
+        data = generate_structures(SyntheticStructureConfig(**settings, permutation_linker=linker))
+        digest = hashlib.sha256()
+        for key in sorted(data.documents):
+            digest.update(key.encode())
+            digest.update(data.documents[key].encode())
+        digests.append(digest.hexdigest())
+    # Pinned from the generator as it stood before the linker was added.
+    assert digests[0].startswith("67c8ab09b3d7e803")
+    assert digests[1] != digests[0]
+
+
+def _split_family(seed: int) -> SyntheticStructures:
+    """One family written twice: once as a single chain, once cut into two at an element
+    boundary. The coordinates are the same, so the sheet is the same sheet.
+    """
+    return generate_structures(
+        SyntheticStructureConfig(
+            families=1,
+            members=1,
+            split_members=1,
+            segments=6,
+            hairpins=2,
+            seed=seed,
+            cohort_seed=seed,
+        )
+    )
+
+
+def test_a_sheet_cut_between_two_chains_is_still_found(tmp_path: Path) -> None:
+    lone_on_their_own = lone_with_siblings = across = chains_seen = 0
+    for seed in range(1, 7):
+        data = _split_family(seed)
+        directory = tmp_path / f"s{seed}"
+        data.write(directory)
+        chains = load_structures(data.manifest, {name: directory / name for name in data.documents})
+        groups: dict[str, list[StructureChain]] = {}
+        for chain in chains:
+            groups.setdefault(chain.structure, []).append(chain)
+        for group in groups.values():
+            if len(group) < 2:
+                continue
+            for chain in group:
+                others = [other for other in group if other.chain != chain.chain]
+                lone_on_their_own += len(unpaired_strands(chain)[0])
+                found, beside = unpaired_strands(chain, others)
+                lone_with_siblings += len(found)
+                across += beside
+                chains_seen += 1
+
+    assert chains_seen == 12
+    # Measured: 7 strands look lone when their chain is read on its own, and 6 of them are
+    # one half of a hairpin whose other half is now the sibling chain's first strand.
+    assert lone_on_their_own >= 6
+    assert across >= 5
+    assert lone_with_siblings == lone_on_their_own - across
+
+
+def test_a_split_member_holds_the_same_residues_in_two_chains(tmp_path: Path) -> None:
+    data = _split_family(1)
+    data.write(tmp_path)
+    chains = load_structures(data.manifest, {name: tmp_path / name for name in data.documents})
+    whole = [chain for chain in chains if len(_structure_chains(chains, chain.structure)) == 1]
+    split = _structure_chains(chains, sorted({c.structure for c in chains})[-1])
+    assert len(split) == 2
+    assert {chain.chain for chain in split} == {"A", "B"}
+    assert sum(len(chain) for chain in split) == len(whole[0])
+    # Each half numbers its own residues from one, as a deposited chain does.
+    assert all(chain.residue_numbers[0] == 1 for chain in split)
+
+
+def _structure_chains(chains: list[StructureChain], structure: str) -> list[StructureChain]:
+    return [chain for chain in chains if chain.structure == structure]
+
+
+def test_a_run_says_when_a_sheet_is_held_between_two_chains(tmp_path: Path) -> None:
+    result = run(_split_family(3), tmp_path, pairing="sequence")
+    across = sum(item.strands_paired_across_chains for item in result.chains)
+    assert across >= 1
+    assert any("another chain of their own structure" in warning for warning in result.warnings)
+    # The strands that found a partner next door are not also named as lone ones.
+    lone = sum(len(item.unpaired_strands) for item in result.chains)
+    assert all(
+        str(lone) in warning
+        for warning in result.warnings
+        if "pair with no other strand of their own structure" in warning
+    )

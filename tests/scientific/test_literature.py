@@ -426,3 +426,86 @@ def test_the_report_says_how_much_of_the_corpus_an_orcid_covers(tmp_path: Path) 
         },
     )
     assert "carry at least one ORCID" in report
+
+
+_VOCABULARY = [
+    "imaging",
+    "sequencing",
+    "cohort",
+    "biomarker",
+    "pathway",
+    "mutation",
+    "expression",
+    "resistance",
+    "screening",
+    "tumour",
+    "receptor",
+    "inflammation",
+    "microbiome",
+    "variant",
+    "antibody",
+    "metabolism",
+    "signalling",
+    "culture",
+    "recurrence",
+    "survival",
+]
+
+
+def _drifting_corpus(size: int, seed: int, lift: float) -> list[dict[str, object]]:
+    """Years drawn independently of the words, so no term truly rises, unless `lift` plants one."""
+    import numpy as np
+
+    generator = np.random.default_rng([size, seed, int(lift * 100)])
+    shares = np.linspace(0.08, 0.5, len(_VOCABULARY))
+    rows: list[dict[str, object]] = []
+    for index in range(size):
+        year = int(generator.integers(2010, 2026))
+        words = [
+            word
+            for word, share in zip(_VOCABULARY, shares, strict=True)
+            if generator.random() < share
+        ]
+        if lift and year >= 2018 and generator.random() < lift:
+            words.append("transformer")
+        rows.append(
+            {
+                "record_id": f"D{index:04d}",
+                "title": " ".join(words) or "untitled study",
+                "source": "fixture",
+                "year": year,
+                "journal": "First Journal",
+                "authors": "Able A",
+                "doi": f"10.0000/drift.{index}",
+                "abstract": "",
+                "keywords": "",
+                "url": "",
+            }
+        )
+    return rows
+
+
+def _rising_in(tmp_path: Path, size: int, seed: int, lift: float) -> list[str]:
+    import pandas as pd
+
+    path = tmp_path / f"{size}-{seed}-{lift}.csv"
+    pd.DataFrame(_drifting_corpus(size, seed, lift)).to_csv(path, index=False, lineterminator="\n")
+    whole = manifest().model_copy(
+        update={"study": manifest().study.model_copy(update={"sample_count": size})}
+    )
+    output = LiteratureEngine().run(
+        LiteratureConfig(), EngineInputs(manifest=whole, files={"x.csv": path})
+    )
+    parsed = LiteratureResult.model_validate(output.result.model_dump())
+    return [item.term for item in parsed.rising_terms]
+
+
+def test_a_small_corpus_does_not_call_most_of_its_terms_rising(tmp_path: Path) -> None:
+    """Sixty records, nothing planted: the five-point threshold alone called 17 terms of 20."""
+    called = [len(_rising_in(tmp_path, 60, seed, 0.0)) for seed in range(6)]
+    assert sum(called) <= 2, called
+
+
+def test_a_term_that_really_does_rise_is_still_reported(tmp_path: Path) -> None:
+    for seed in range(3):
+        assert "transformer" in _rising_in(tmp_path, 120, seed, 0.8)

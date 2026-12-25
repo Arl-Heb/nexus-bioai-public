@@ -9,6 +9,7 @@ from nexus.datasets.records import LiteratureRecord, load_records
 from nexus.engines.base import EngineConfig, EngineInputs, EngineOutput
 from nexus.engines.literature.analysis import (
     STOP_WORDS,
+    changed_shares,
     coauthor_groups,
     counts_by_period,
     duplicate_groups,
@@ -32,6 +33,7 @@ from nexus.engines.reporting import (
     bullets,
     dataset_section,
     escape,
+    many,
     number,
     reproducibility_section,
     table,
@@ -49,6 +51,7 @@ _NAMED_MEMBERS = 5
 _MERGED_SHARE = 0.1
 _MERGED_RECORDS = 100
 _RISING = 0.05
+_RISING_Q = 0.05
 LIMITATIONS = [
     "This is a count of what the records say. Nothing is summarised, assessed or read for "
     "meaning, and the engine cannot tell a strong study from a weak one.",
@@ -174,6 +177,12 @@ class LiteratureEngine:
             for term, count in counts.most_common()
             if count >= config.minimum_term_count
         ]
+        counted = common[: config.reported_terms * 4]
+        chances = changed_shares(
+            [(term, earlier_counts[term], recent_counts[term]) for term, _ in counted],
+            len(earlier),
+            len(recent),
+        )
         terms = [
             TermCount(
                 term=term,
@@ -183,11 +192,22 @@ class LiteratureEngine:
                 recent_share=recent_counts[term] / len(recent) if recent else 0.0,
                 change=(recent_counts[term] / len(recent) if recent else 0.0)
                 - (earlier_counts[term] / len(earlier) if earlier else 0.0),
+                change_p_value=chances.get(term, (None, None))[0],
+                change_q_value=chances.get(term, (None, None))[1],
             )
-            for term, count in common[: config.reported_terms * 4]
+            for term, count in counted
         ]
+        # Both tests, not either: the change has to be big enough to mean something to a reader
+        # and bigger than the counts alone would give. On sixty records the threshold on its own
+        # called seventeen terms of twenty rising with nothing planted.
         rising = sorted(
-            (item for item in terms if item.change >= _RISING), key=lambda item: -item.change
+            (
+                item
+                for item in terms
+                if item.change >= _RISING
+                and (item.change_q_value is None or item.change_q_value < _RISING_Q)
+            ),
+            key=lambda item: -item.change,
         )
 
         # The network is drawn over the terms a reader actually sees, so it cannot show a pair
@@ -282,6 +302,7 @@ class LiteratureEngine:
                     for first, second, both, strength in links[:_NETWORK_LINKS]
                 ],
                 duplicates=duplicates[:_REPORTED_ROWS],
+                duplicate_group_count=len(duplicates),
                 coauthor_groups=[
                     CoauthorGroup(
                         author_count=len(names),
@@ -421,25 +442,36 @@ class LiteratureEngine:
             "## Terms that rose",
             "",
             f"Terms whose share of records rose by at least {_RISING:.0%} from "
-            f"{parsed.split_year} on. A rise in attention is not evidence.",
+            f"{parsed.split_year} on, and by more than the counts alone would give: each term's "
+            f"records before and after are compared by Fisher's exact test, corrected over every "
+            f"term counted, and a rise is reported at q below {_RISING_Q:g}. A share taken over a "
+            "few dozen records moves five points when one record moves, which is why both are "
+            "asked for. A rise in attention is not evidence.",
             "",
             *table(
-                ["Term", "Before", "From " + str(parsed.split_year), "Change"],
+                ["Term", "Before", "From " + str(parsed.split_year), "Change", "q"],
                 [
                     [
                         escape(item.term),
                         f"{item.earlier_share:.0%}",
                         f"{item.recent_share:.0%}",
                         number(item.change * 100, 1),
+                        number(item.change_q_value),
                     ]
                     for item in parsed.rising_terms[:_REPORTED_ROWS]
                 ],
             ),
             "## Terms that appear together",
             "",
-            "Pairs of the terms above that appear in the same title or abstract, strongest "
-            "first. Strength is the share of the records holding either term that hold both. "
-            "Two terms in one abstract is not a relationship between them.",
+            f"{many(len(parsed.term_links), 'pair')} of the terms above appear in the same "
+            "title or abstract, strongest first. Strength is the share of the records holding "
+            "either term that hold both. Two terms in one abstract is not a relationship "
+            "between them."
+            + (
+                f" The {_REPORTED_ROWS} strongest are below."
+                if len(parsed.term_links) > _REPORTED_ROWS
+                else ""
+            ),
             "",
             *table(
                 ["Term", "Term", "Records with both", "Strength"],
@@ -455,6 +487,15 @@ class LiteratureEngine:
             ),
             "## Records that look like duplicates",
             "",
+            *(
+                [
+                    f"{many(parsed.duplicate_group_count, 'group')} of records look like the "
+                    f"same work; the first {len(parsed.duplicates)} are below.",
+                    "",
+                ]
+                if len(parsed.duplicates) < parsed.duplicate_group_count
+                else []
+            ),
             *bullets(
                 [
                     f"{escape(', '.join(group.records))}: {group.reason}"

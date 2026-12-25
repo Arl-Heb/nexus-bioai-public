@@ -104,5 +104,9 @@ Writer = Annotated[Principal, Depends(require_role("writer"))]
 Administrator = Annotated[Principal, Depends(require_role("admin"))]
 StoreDependency = Annotated[LocalObjectStore, Depends(get_store)]
 SettingsDependency = Annotated[Settings, Depends(get_app_settings)]
-Limit = Annotated[int, Query(ge=1, le=100)]
-Offset = Annotated[int, Query(ge=0, le=1_000_000)]
+Limit = Annotated[int, Query(ge=1, le=100, description="Items on the page, at most 100")]
+# Two routes default to 200: the activity feed, which a watching page asks for in one go, and a
+# run's entities. A default nobody is allowed to type is a contract that reads as a lie, so the
+# pages that want 200 say so rather than capping themselves at 100 and defaulting past it.
+WideLimit = Annotated[int, Query(ge=1, le=200, description="Items on the page, at most 200")]
+Offset = Annotated[int, Query(ge=0, le=1_000_000, description="Items to skip before the page")]

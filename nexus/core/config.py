@@ -45,9 +45,13 @@ class Settings(BaseSettings):
     # The ceiling on stored dataset bytes, counted after de-duplication. 0 turns the check off.
     storage_quota_bytes: int = Field(default=20 * 1024**3, ge=0)
     # Record every read of research data, not only changes. One row per read.
-    audit_reads: bool = False
+    audit_reads: bool = Field(
+        default=False, description="Write an audit note for reads as well as writes"
+    )
     # Serve the read-only browser dashboard at /dashboard. It uses the same API keys and roles.
-    dashboard_enabled: bool = True
+    dashboard_enabled: bool = Field(
+        default=True, description="Serve the browser workstation beside the API"
+    )
 
     allowed_hosts: list[str] = ["localhost", "127.0.0.1"]
     cors_origins: list[str] = []

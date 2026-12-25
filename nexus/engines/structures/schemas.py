@@ -38,7 +38,9 @@ class StructureConfig(EngineConfig):
     min_coverage: float = Field(
         default=0.6, gt=0, le=1, description="Share of the shorter chain that must be paired"
     )
-    max_pairs: int = Field(default=5000, ge=1, le=200_000)
+    max_pairs: int = Field(
+        default=5000, ge=1, le=200_000, description="Refuse a dataset needing more superpositions"
+    )
     find_circular_permutations: bool = Field(
         default=False,
         description=(
@@ -96,9 +98,16 @@ class ChainDescription(BaseModel):
     unpaired_strands: list[StatedElement] = Field(
         default_factory=list,
         description=(
-            "Strands the file states that pair with no other strand of this chain. A strand "
-            "often pairs with one in another chain, which is not read here, so this names "
-            "something to look at rather than a fault"
+            "Strands the file states that pair with no other strand anywhere in their own "
+            "structure, their own chain and its siblings both. A sheet can still be completed "
+            "by a chain this dataset does not hold, so this names something to look at"
+        ),
+    )
+    strands_paired_across_chains: int = Field(
+        default=0,
+        description=(
+            "Stated strands of this chain whose partner is in another chain of the same "
+            "structure, which is where a sheet's other half commonly is"
         ),
     )
 
@@ -127,7 +136,11 @@ class StructurePair(BaseModel):
     tm_score_longer: float | None = Field(
         default=None, description="The same score normalised by the longer chain"
     )
-    same_fold: bool
+    same_fold: bool = Field(
+        description="The TM-score reached min_tm_score, or where no TM-score could be taken, the "
+        "RMSD stayed under max_rmsd. A convention about a number, not a judgment about the two "
+        "proteins"
+    )
 
 
 class StructureResult(BaseModel):

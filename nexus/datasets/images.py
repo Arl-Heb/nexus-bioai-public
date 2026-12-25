@@ -131,37 +131,51 @@ def _flatten_stack(
     return np.asarray(array.mean(axis=0))
 
 
+def _per_channel(
+    array: NDArray[Any], name: str, imaging: Imaging, check: ImageCheck
+) -> NDArray[Any] | None:
+    """Channels by the other axis, as (channel, other, row, column). Twelve planes could be 3x4
+    or 4x3, so the manifest has to say.
+    """
+    inner = imaging.depths_per_channel or imaging.moments_per_channel
+    if inner is None:
+        return None
+    called = "depths" if imaging.depths_per_channel else "moments"
+    planes = int(array.shape[0])
+    if planes % inner:
+        check.error(
+            "planes_do_not_divide",
+            f"{name}: {planes} planes cannot be {inner} {called} of a whole number of channels. "
+            f"Either the file holds something else or '{called[:-1]}s_per_channel' is wrong.",
+        )
+        return None
+    channels = planes // inner
+    first = imaging.plane_order is PlaneOrder.CHANNEL_MAJOR
+    shape = (channels, inner) if first else (inner, channels)
+    ordered = array.reshape(*shape, *array.shape[1:])
+    if imaging.plane_order is not PlaneOrder.CHANNEL_MAJOR:
+        ordered = np.swapaxes(ordered, 0, 1)
+    return np.asarray(ordered)
+
+
 def _split_axes(
     array: NDArray[Any], name: str, imaging: Imaging, check: ImageCheck
 ) -> NDArray[Any] | None:
-    """Split a file that holds channels and depths. Twelve planes could be 3x4 or 4x3, so the
-    manifest has to say.
-    """
-    depths = imaging.depths_per_channel
-    if depths is None:
-        return array
-    planes = int(array.shape[0])
-    if planes % depths:
-        check.error(
-            "planes_do_not_divide",
-            f"{name}: {planes} planes cannot be {depths} depths of a whole number of channels. "
-            "Either the file holds something else or 'depths_per_channel' is wrong.",
-        )
-        return None
-    channels = planes // depths
-    shape = (
-        (channels, depths)
-        if imaging.plane_order is PlaneOrder.CHANNEL_MAJOR
-        else (
-            depths,
-            channels,
-        )
-    )
-    ordered = array.reshape(*shape, *array.shape[1:])
-    if imaging.plane_order is PlaneOrder.DEPTH_MAJOR:
-        ordered = np.swapaxes(ordered, 0, 1)
-    flattened = [_flatten_stack(np.asarray(ordered[index]), name, imaging, check) for index in
-                 range(channels)]  # fmt: skip
+    """Split a file that holds channels and depths, or channels and moments."""
+    ordered = _per_channel(array, name, imaging, check)
+    if ordered is None:
+        return None if imaging.depths_per_channel or imaging.moments_per_channel else array
+    if imaging.moments_per_channel is not None:
+        moment = imaging.time_index or 0
+        if moment >= ordered.shape[1]:
+            check.error(
+                "moment_not_in_file",
+                f"{name}: 'time_index' asks for moment {moment} of {ordered.shape[1]}.",
+            )
+            return None
+        # The moments are not flattened: one of them is measured, and tracking reads them all.
+        return np.asarray(ordered[:, moment])
+    flattened = [_flatten_stack(np.asarray(plane), name, imaging, check) for plane in ordered]
     if any(plane is None for plane in flattened):
         return None
     return np.stack([np.asarray(plane) for plane in flattened])
@@ -174,7 +188,7 @@ def _to_plane(
     depth = array.dtype
     if (
         imaging.planes_are is StackAxis.CHANNEL
-        and imaging.depths_per_channel is not None
+        and (imaging.depths_per_channel is not None or imaging.moments_per_channel is not None)
         and array.ndim == 3
         and array.shape[0] > 1
     ):
@@ -252,8 +266,15 @@ def _to_plane(
     return values, channels
 
 
-def read_planes(path: Path) -> NDArray[np.float64]:
-    """Every frame, unflattened, for tracking. Scaled the same way as the loader."""
+def read_planes(
+    path: Path, *, imaging: Imaging | None = None, channel: int = 0
+) -> NDArray[np.float64]:
+    """Every frame, unflattened, for tracking. Scaled the same way as the loader.
+
+    Where the file interleaves channels and moments, only the moments of one channel are frames;
+    the rest are the same moments in another stain, and following objects through all of them
+    would be following each object several times over.
+    """
     array = np.asarray(iio.imread(path.read_bytes(), index=...))  # type: ignore[arg-type]
     if array.ndim >= 3 and array.shape[0] == 1:
         array = array[0]
@@ -262,6 +283,16 @@ def read_planes(path: Path) -> NDArray[np.float64]:
         array = array[None, :, :]
     elif array.ndim == 3 and array.shape[2] in (3, 4):
         array = array[None, :, :, :]
+    if imaging is not None and imaging.moments_per_channel is not None and array.ndim >= 3:
+        moments = imaging.moments_per_channel
+        channels = int(array.shape[0]) // moments
+        if channels and not int(array.shape[0]) % moments:
+            first = imaging.plane_order is PlaneOrder.CHANNEL_MAJOR
+            shape = (channels, moments) if first else (moments, channels)
+            ordered = array.reshape(*shape, *array.shape[1:])
+            if imaging.plane_order is not PlaneOrder.CHANNEL_MAJOR:
+                ordered = np.swapaxes(ordered, 0, 1)
+            array = np.asarray(ordered[min(channel, channels - 1)])
     if array.ndim == 4:
         # Colour frames: the shapes are measured on the mean of the channels, as elsewhere.
         array = array[:, :, :, :3].mean(axis=3)
@@ -456,9 +487,11 @@ def _read_image(name: str, path: Path, imaging: Imaging, check: ImageCheck) -> _
         array.ndim == 4 and array.shape[3] in (3, 4)
     )
     as_channels = imaging.planes_are is StackAxis.CHANNEL and array.ndim == 3 and array.shape[0] > 1
-    # A file holding both axes states how deep each channel is, so its planes are that many
-    # depths of however many channels divide into them.
-    per_channel = imaging.depths_per_channel if as_channels else None
+    # A file holding both axes states how many depths, or moments, each channel is, so its
+    # planes are that many of them times however many channels divide into them.
+    per_channel = (
+        (imaging.depths_per_channel or imaging.moments_per_channel) if as_channels else None
+    )
     channels = (
         int(array.shape[0]) // per_channel
         if per_channel
@@ -469,7 +502,7 @@ def _read_image(name: str, path: Path, imaging: Imaging, check: ImageCheck) -> _
         else 1
     )
     # Planes a stack holds, which is 1 once they are read as the channels of one image, and
-    # the depth of each channel where the planes are both.
+    # the depth, or the number of moments, of each channel where the planes are both.
     planes = (
         per_channel
         if per_channel
@@ -665,6 +698,9 @@ def _walk_images(
         metadata = rows
         columns = sorted({key for row in rows.values() for key in row})
 
+    # A microscope's own file, kept beside images that were exported to TIFF and lost their
+    # scale on the way out. It is read for its scale and nothing else; its pixels are not read.
+    sidecar = _sidecar_scale(manifest, paths, check)
     tally = _Tally()
     pixels = 0
     volumes: dict[str, _Read] = {}
@@ -734,6 +770,22 @@ def _walk_images(
             file.name, row, GAIN_COLUMN, _MAX_GAIN, "an amplification", check
         )
         scale = stated if stated is not None else read.pixel_size_um
+        source = "metadata" if stated is not None else (read.scale_source or "none")
+        if scale is None and sidecar is not None and sidecar.pixel_size_um is not None:
+            scale, source = sidecar.pixel_size_um, sidecar.source
+        elif (
+            sidecar is not None
+            and sidecar.pixel_size_um is not None
+            and read.pixel_size_um is not None
+            and abs(sidecar.pixel_size_um - read.pixel_size_um) / read.pixel_size_um
+            > _SCALE_DISAGREEMENT
+        ):
+            check.warn(
+                "scale_disagreement",
+                f"{file.name}: the {read.scale_source} in the file states "
+                f"{read.pixel_size_um:g} micrometres per pixel and the {sidecar.source} beside "
+                f"it states {sidecar.pixel_size_um:g}. The image's own is used.",
+            )
         image = SampleImage(
             name=file.name,
             pixels=read.plane,
@@ -744,7 +796,7 @@ def _walk_images(
             metadata=metadata.get(file.name, {}),
             channel_pixels=read.channel_planes,
             pixel_size_um=scale,
-            scale_source="metadata" if stated is not None else (read.scale_source or "none"),
+            scale_source=source,
             exposure_ms=exposure,
             gain=amplification,
         )
@@ -867,6 +919,27 @@ class ReferenceField:
     def shape(self) -> tuple[int, int]:
         height, width = self.planes[0].shape
         return int(height), int(width)
+
+
+def _sidecar_scale(
+    manifest: DatasetManifest, paths: Mapping[str, Path], check: ImageCheck
+) -> ScaleRead | None:
+    """The pixel size stated by a vendor file registered beside the gallery."""
+    files = [file for file in manifest.files if file.role is FileRole.SCALE_SOURCE]
+    if not files:
+        return None
+    name = files[0].name
+    read = file_pixel_size(paths[name])
+    for code, message in read.warnings:
+        check.warn(code, f"{name}: {message}")
+    if read.pixel_size_um is None:
+        check.warn(
+            "unreadable_scale",
+            f"{name}: this file states no pixel size, so the images keep whatever scale they "
+            "state themselves.",
+        )
+        return None
+    return read
 
 
 def _reference_field(

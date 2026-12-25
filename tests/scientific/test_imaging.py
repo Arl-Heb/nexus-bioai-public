@@ -1,6 +1,7 @@
 """Image measures against their definitions and against images with known objects."""
 
 import gc
+import tracemalloc
 from dataclasses import replace
 from datetime import date
 from itertools import pairwise
@@ -35,6 +36,7 @@ from nexus.datasets.synthetic_images import (
     generate_images,
 )
 from nexus.engines.base import EngineInputs
+from nexus.engines.imaging import illumination as illumination_module
 from nexus.engines.imaging.analysis import (
     describe_objects,
     dice,
@@ -45,7 +47,9 @@ from nexus.engines.imaging.analysis import (
 )
 from nexus.engines.imaging.calibration import measure_bleed
 from nexus.engines.imaging.engine import REFERENCE_EXPOSURE_MS, ImagingEngine
+from nexus.engines.imaging.illumination import CROWDED, estimate_field, field_blocks
 from nexus.engines.imaging.schemas import ImagingConfig, ImagingResult
+from nexus.engines.imaging.tracking import Track, growth_over_frames
 
 pytestmark = pytest.mark.scientific
 
@@ -250,12 +254,176 @@ def test_the_images_are_measured_one_at_a_time(
     assert max(alive) <= 1
 
 
+def test_a_bigger_gallery_does_not_cost_more_memory(tmp_path: Path) -> None:
+    """The object count above can stay at one while an array is kept somewhere else, so measure
+    the bytes too: four images and sixteen of the same size must peak at the same figure.
+    """
+    peaks: dict[int, float] = {}
+    for count in (4, 16):
+        data = generate_images(
+            SyntheticImageConfig(images=count, size=512, objects=3, extra_objects=0, radius=6)
+        )
+        files = written(tmp_path / str(count), data)
+        manifest = data.manifest
+        del data
+        tracemalloc.start()
+        try:
+            ImagingEngine().run(ImagingConfig(), EngineInputs(manifest, files))
+            peaks[count] = tracemalloc.get_traced_memory()[1] / 1e6
+        finally:
+            tracemalloc.stop()
+    kept = 16 * 512 * 512 * 8 / 1e6
+    assert peaks[16] < peaks[4] + 4.0
+    assert peaks[16] < kept / 2
+
+
 def run(tmp_path: Path, data: SyntheticImages, **changes: object) -> ImagingResult:
     result = ImagingEngine().run(
         ImagingConfig(**changes),
         EngineInputs(manifest=data.manifest, files=written(tmp_path, data)),
     )
     return ImagingResult.model_validate(result.result.model_dump())
+
+
+def _edge_against_middle(parsed: ImagingResult, size: int) -> float:
+    """How bright an object near the edge of the frame reads against one near the middle."""
+    middle, edge = [], []
+    for item in parsed.objects:
+        away = float(np.hypot(item.centroid_row - size / 2, item.centroid_column - size / 2))
+        if away < size * 0.2:
+            middle.append(item.mean_intensity)
+        elif away > size * 0.42:
+            edge.append(item.mean_intensity)
+    return float(np.mean(edge) / np.mean(middle))
+
+
+def test_a_field_estimated_from_the_images_puts_the_corners_back(tmp_path: Path) -> None:
+    """With the corners lit at 60 per cent of the middle, an object at the edge reads 12 per cent
+    dim. The field read off the images themselves puts it back, within the 4 per cent the
+    generator's own background slope costs.
+    """
+    data = generate_images(
+        SyntheticImageConfig(images=20, seed=5, size=256, objects=25, illumination_falloff=0.4)
+    )
+    plain = run(tmp_path, data)
+    corrected = run(tmp_path, data, estimate_flat_field=True)
+
+    assert not plain.estimated_field
+    assert corrected.estimated_field
+    assert corrected.field_crowding == 0.0
+    dim = _edge_against_middle(plain, 256)
+    put_back = _edge_against_middle(corrected, 256)
+    assert dim < 0.90
+    assert abs(put_back - 1.0) < 0.06
+    assert any("estimated from the images, not photographed" in note for note in corrected.warnings)
+
+
+def test_the_estimate_cannot_tell_the_lighting_from_an_uneven_background(tmp_path: Path) -> None:
+    """The honest cost, and the reason a photographed field is still better: with the lighting
+    already even, the estimate divides out the background's own slope and over-corrects.
+    """
+    data = generate_images(
+        SyntheticImageConfig(images=20, seed=5, size=256, objects=25, illumination_falloff=0.0)
+    )
+    plain = run(tmp_path, data)
+    corrected = run(tmp_path, data, estimate_flat_field=True)
+
+    assert abs(_edge_against_middle(plain, 256) - 1.0) < 0.03
+    assert _edge_against_middle(corrected, 256) > 1.02
+    assert any("whatever else held still" in note for note in corrected.warnings)
+
+
+def test_a_field_is_not_estimated_from_too_few_images(tmp_path: Path) -> None:
+    data = generate_images(
+        SyntheticImageConfig(images=8, seed=5, size=256, objects=25, illumination_falloff=0.4)
+    )
+    parsed = run(tmp_path, data, estimate_flat_field=True)
+    assert not parsed.estimated_field
+    assert any("Only 8 images were read" in note for note in parsed.warnings)
+
+
+def _gallery(
+    count: int, size: int, objects: int, radius: float, *, fixed: bool, seed: int = 11
+) -> list[NDArray[np.float64]]:
+    """Discs on an evenly lit background, placed afresh each image or left where they were.
+
+    The generator refuses to pack discs this tightly, which is itself the point: an image set
+    crowded enough to break the estimate is not one it can make.
+    """
+    generator = np.random.default_rng(seed)
+    rows, columns = np.mgrid[0:size, 0:size].astype(float)
+    planes: list[NDArray[np.float64]] = []
+    places: list[tuple[float, float]] = []
+    for _ in range(count):
+        if not fixed or not places:
+            places = [
+                (generator.uniform(0, size), generator.uniform(0, size)) for _ in range(objects)
+            ]
+        mask = np.zeros((size, size), dtype=bool)
+        for row, column in places:
+            mask |= (rows - row) ** 2 + (columns - column) ** 2 <= radius**2
+        plane = ndimage.gaussian_filter(0.12 + 0.45 * mask, 1.5)
+        planes.append(np.clip(plane + generator.normal(0, 0.01, plane.shape), 0.0, 1.0))
+    return planes
+
+
+def test_the_estimate_knows_when_the_objects_are_what_it_measured() -> None:
+    """Measured: every gallery the estimate recovered the field from scored 0.000 crowding, and
+    every one it failed on scored 0.034 or more. Discs that cover the frame, or never move, are
+    the two ways to fail it.
+    """
+    sparse = estimate_field(
+        [field_blocks([plane]) for plane in _gallery(40, 256, 25, 7.0, fixed=False)], (256, 256)
+    )
+    crowded = estimate_field(
+        [field_blocks([plane]) for plane in _gallery(40, 256, 60, 16.0, fixed=False)], (256, 256)
+    )
+    still = estimate_field(
+        [field_blocks([plane]) for plane in _gallery(40, 256, 60, 7.0, fixed=True)], (256, 256)
+    )
+    assert sparse.crowding == 0.0
+    assert sparse.usable
+    assert crowded.crowding > CROWDED
+    assert not crowded.usable
+    assert still.crowding > CROWDED
+    assert not still.usable
+
+
+def test_a_crowded_set_is_refused_rather_than_corrected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A field made of the objects' shadow is worse than no correction, so the run refuses it.
+
+    The threshold is moved to nothing here because the generator cannot pack discs tightly
+    enough to cross the real one; what is being checked is the run's answer to a field it was
+    told not to trust.
+    """
+    monkeypatch.setattr(illumination_module, "CROWDED", -1.0)
+    data = generate_images(
+        SyntheticImageConfig(images=20, seed=5, size=256, objects=25, illumination_falloff=0.4)
+    )
+    parsed = run(tmp_path, data, estimate_flat_field=True)
+    assert not parsed.estimated_field
+    assert parsed.field_crowding is not None
+    assert any("bright in more than half the images" in note for note in parsed.warnings)
+
+
+def test_the_estimate_holds_one_image_at_a_time(tmp_path: Path) -> None:
+    """The field costs a second read of the files, not a second copy of the gallery in memory."""
+    data = generate_images(
+        SyntheticImageConfig(images=20, seed=5, size=512, objects=25, illumination_falloff=0.4)
+    )
+    files = written(tmp_path, data)
+    gc.collect()
+    tracemalloc.start()
+    ImagingEngine().run(
+        ImagingConfig(estimate_flat_field=True),
+        EngineInputs(manifest=data.manifest, files=files),
+    )
+    peak = tracemalloc.get_traced_memory()[1] / 1e6
+    tracemalloc.stop()
+    # 20 planes of 512 squared would be 42 MB on their own.
+    assert peak < 30.0
 
 
 def test_a_stated_pixel_size_converts_areas_and_lengths(tmp_path: Path) -> None:
@@ -679,6 +847,120 @@ def test_two_objects_are_not_left_fighting_over_one_place() -> None:
     # The cheapest pairing over the pair as a whole, not the cheapest for either alone.
     assert sorted(round(track.rows[0] + track.columns[0], 1) for track in tracks) == [0.0, 4.0]
     assert sorted(round(track.columns[-1], 1) for track in tracks) == [6.0, 16.0]
+
+
+def _growing(seed: int, growth: float, frames: int = 14) -> SyntheticImages:
+    return generate_images(
+        SyntheticImageConfig(
+            images=2,
+            seed=seed,
+            size=384,
+            objects=12,
+            extra_objects=0,
+            radius=9.0,
+            frames=frames,
+            step=2.0,
+            wander=0.5,
+            growth_per_frame=growth,
+            pixel_size_um=0.5,
+        )
+    )
+
+
+def test_the_rate_an_object_grows_at_is_the_rate_it_was_drawn_growing_at(
+    tmp_path: Path,
+) -> None:
+    """A disc whose radius grows 0.3 pixels a frame gains about 21 pixels of area a frame over
+    this series. Measured over four series each way, the median rate came out at 19.8 against
+    that, and -13.2 against -13.3 for discs shrinking at 0.3.
+    """
+    parsed = run(
+        tmp_path,
+        _growing(1, 0.3),
+        track_objects=True,
+        maximum_step_px=12.0,
+        exclude_border_objects=True,
+    )
+    growth = parsed.growth
+    assert growth is not None
+    assert growth.tracks >= 10
+    assert 15.0 < growth.median_area_per_frame_px < 25.0
+    assert growth.p_value < 0.01
+    # A pixel is half a micrometre, so an area per frame is a quarter of the pixel figure.
+    assert growth.median_area_per_frame_um2 == pytest.approx(growth.median_area_per_frame_px * 0.25)
+    assert all(track.area_per_frame_px is not None for track in parsed.tracks if track.frames >= 5)
+
+
+def test_discs_drawn_shrinking_are_reported_shrinking(tmp_path: Path) -> None:
+    parsed = run(
+        tmp_path,
+        _growing(1, -0.3),
+        track_objects=True,
+        maximum_step_px=12.0,
+        exclude_border_objects=True,
+    )
+    growth = parsed.growth
+    assert growth is not None
+    assert -20.0 < growth.median_area_per_frame_px < -8.0
+    assert growth.p_value < 0.01
+
+
+def test_discs_that_keep_their_size_are_not_called_growing(tmp_path: Path) -> None:
+    """Over 24 generated galleries with nothing growing, none was called at p<0.05 and the
+    largest median rate was 0.19 pixels of area a frame. Two of those galleries are pinned here.
+    """
+    for seed in (20, 21):
+        parsed = run(
+            tmp_path,
+            _growing(seed, 0.0),
+            track_objects=True,
+            maximum_step_px=12.0,
+            exclude_border_objects=True,
+        )
+        growth = parsed.growth
+        assert growth is not None
+        assert abs(growth.median_area_per_frame_px) < 1.0
+        assert growth.p_value > 0.05
+
+
+def test_a_rate_read_with_the_edge_of_the_frame_in_it_is_warned_about(tmp_path: Path) -> None:
+    """An object drifting out of view shrinks as it goes, which reads as a rate."""
+    parsed = run(
+        tmp_path,
+        _growing(1, 0.0),
+        track_objects=True,
+        maximum_step_px=12.0,
+        exclude_border_objects=False,
+    )
+    assert parsed.growth is not None
+    assert not parsed.excluded_border_objects
+    assert any("edge of a frame were kept" in note for note in parsed.warnings)
+
+
+def test_a_track_too_short_for_a_line_has_no_rate() -> None:
+    track = Track(
+        identifier=1,
+        first_frame=0,
+        frames=(0, 1, 2),
+        rows=(0.0, 1.0, 2.0),
+        columns=(0.0, 0.0, 0.0),
+        areas=(10.0, 20.0, 30.0),
+    )
+    assert track.area_per_frame is None
+    assert growth_over_frames([track]) is None
+
+
+def test_the_frames_a_track_spent_out_of_sight_cost_it_only_those_moments() -> None:
+    """The fit uses the frame numbers, not their order, so a gap is a gap and not a jump."""
+    gapped = Track(
+        identifier=1,
+        first_frame=0,
+        frames=(0, 1, 2, 7, 8),
+        rows=tuple(float(index) for index in range(5)),
+        columns=(0.0,) * 5,
+        areas=(100.0, 110.0, 120.0, 170.0, 180.0),
+    )
+    assert gapped.area_per_frame == pytest.approx(10.0)
 
 
 def test_a_track_ends_where_the_object_moves_further_than_a_link_is_allowed() -> None:
@@ -1605,6 +1887,15 @@ def test_each_channel_is_corrected_by_its_own_plane_of_the_field(tmp_path: Path)
     assert _spread(result) < 0.01
 
 
+def test_a_photographed_field_is_used_in_place_of_an_estimate(tmp_path: Path) -> None:
+    """Asking for an estimate where the dataset already carries a field uses the field."""
+    manifest, files = _illuminated(tmp_path / "set")
+    parsed = _lit(manifest, files, estimate_flat_field=True)
+    assert parsed.flat_field == "flat.tif"
+    assert not parsed.estimated_field
+    assert any("nothing was estimated from the images" in note for note in parsed.warnings)
+
+
 def test_a_dark_field_without_a_flat_field_is_refused() -> None:
     """What the detector reads in the dark is only usable as part of a division."""
     from nexus.datasets.manifest import Access, Biology, MetadataColumns, Modality, Source, Study
@@ -1841,6 +2132,100 @@ def _divided(seed: int, dividing: int, *, follow: bool = True) -> tuple[int, int
     return len(planted) // 2, len(called), agreeing, joins
 
 
+def _touching(
+    seed: int, pairs: int, *, split: bool = False, memory: int | None = None
+) -> tuple[int, int, int]:
+    """A gallery where pairs of discs pass through one another. Returns the touches planted,
+    the divisions called and the tracks that came back out.
+    """
+    from nexus.engines.imaging import tracking
+    from nexus.engines.imaging.analysis import describe_objects, segment
+
+    held = tracking.TOUCH_MEMORY
+    if memory is not None:
+        tracking.TOUCH_MEMORY = memory
+    try:
+        data = generate_images(
+            SyntheticImageConfig(
+                images=2,
+                size=384,
+                objects=6,
+                extra_objects=0,
+                radius=10.0,
+                radius_spread=0.5,
+                frames=12,
+                step=3.0,
+                wander=0.3,
+                touching_pairs=pairs,
+                seed=seed,
+            )
+        )
+        planted = called = came_back = 0
+        for name in sorted(data.planes):
+            centroids, areas = [], []
+            for plane in data.planes[name]:
+                labels, _ = segment(
+                    plane,
+                    smoothing=1.0,
+                    minimum_pixels=30,
+                    exclude_border=False,
+                    split_touching=split,
+                )
+                found = describe_objects(labels, plane, 500)
+                centroids.append(
+                    np.array(
+                        [[item.centroid_row, item.centroid_column] for item in found], dtype=float
+                    ).reshape(-1, 2)
+                )
+                areas.append(np.array([item.area for item in found], dtype=float))
+            tracks = tracking.link(centroids, areas, maximum_step=15.0, follow_divisions=True)
+            planted += len(data.touches[name])
+            called += sum(1 for track in tracks if track.parent is not None)
+            came_back += sum(1 for track in tracks if track.paused)
+        return planted, called, came_back
+    finally:
+        tracking.TOUCH_MEMORY = held
+
+
+def test_two_objects_that_touch_and_part_are_not_read_as_a_division() -> None:
+    """The case position and area cannot tell from a division in one frame. What tells them
+    apart is the history: a pair comes out at the areas that went in, a division's daughters are
+    each a part of their parent.
+    """
+    planted = loose = kept = resumed = 0
+    for seed in range(4):
+        events, called_without, _ = _touching(seed, 2, memory=0)
+        _, called_with, back = _touching(seed, 2)
+        planted += events
+        loose += called_without
+        kept += called_with
+        resumed += back
+
+    assert planted == 15
+    # Measured: 13 of 15 touches read as a division before, 1 after, and 14 carried on instead.
+    assert loose >= 10
+    assert kept <= 2
+    assert resumed >= planted - 2
+
+
+def test_a_pair_the_segmentation_pulls_apart_never_looks_like_a_division() -> None:
+    """Which is the real first line against this: a watershed split keeps them two objects, so
+    nothing merges and nothing has to be told apart afterwards.
+    """
+    planted = called = came_back = 0
+    for seed in range(4):
+        events, calls, back = _touching(seed, 2, split=True)
+        planted += events
+        called += calls
+        came_back += back
+
+    assert planted == 15
+    # Measured: 2 of 15 read as a division even so, against 13 when they are left merged.
+    assert called <= 4
+    # Nothing merged, so nothing had to come back out.
+    assert came_back == 0
+
+
 def test_a_division_is_followed_from_the_object_it_came_out_of() -> None:
     """Every planted division comes back, and its daughter is joined to the right track."""
     planted = called = agreeing = 0
@@ -1870,6 +2255,42 @@ def test_divisions_are_not_followed_unless_they_are_asked_for() -> None:
 
     assert called == 0
     assert joins == 0
+
+
+def test_the_engine_carries_a_track_through_an_object_it_went_into(tmp_path: Path) -> None:
+    """End to end, with the watershed split off so the pair really is segmented as one object."""
+    data = generate_images(
+        SyntheticImageConfig(
+            images=2,
+            size=384,
+            objects=6,
+            extra_objects=0,
+            radius=10.0,
+            radius_spread=0.5,
+            frames=12,
+            step=3.0,
+            wander=0.3,
+            touching_pairs=2,
+            seed=0,
+        )
+    )
+
+    parsed = run(
+        tmp_path,
+        data,
+        track_objects=True,
+        maximum_step_px=15.0,
+        follow_divisions=True,
+        split_touching_objects=False,
+    )
+
+    assert parsed.came_back_seen >= 2
+    paused = [track for track in parsed.tracks if track.paused_frames]
+    assert paused
+    assert all(track.paused_frames >= 1 for track in paused)
+    report = ImagingEngine().render_report(parsed.model_dump(), data.manifest, PROVENANCE)
+    assert "came out of it again at the area they went in with" in report
+    assert any("carried on as the same track" in line for line in parsed.warnings)
 
 
 def test_the_engine_reports_which_track_an_object_came_out_of(tmp_path: Path) -> None:
@@ -1933,3 +2354,95 @@ def test_the_engine_leaves_the_lineage_alone_unless_it_is_asked_for(tmp_path: Pa
     report = ImagingEngine().render_report(parsed.model_dump(), data.manifest, PROVENANCE)
     assert "Came out of" not in report
     assert any("are not followed through it" in line for line in parsed.methods)
+
+
+def _lapse(tmp_path: Path, **changes: object) -> tuple[SyntheticImages, dict[str, Path]]:
+    """A multi-channel time lapse: every moment of the shapes, then every moment of the stain."""
+    data = generate_images(
+        SyntheticImageConfig(
+            dataset_id="synthetic-lapse",
+            images=2,
+            objects=10,
+            size=256,
+            frames=8,
+            step=4.0,
+            wander=0.4,
+            stain=0.25,
+            stain_contrast=0.6,
+            pixel_size_um=0.5,
+            interleaved_stain=True,
+            **changes,
+        )
+    )
+    return data, written(tmp_path, data)
+
+
+def test_a_file_of_channels_and_moments_is_read_as_the_channels_of_one_moment(
+    tmp_path: Path,
+) -> None:
+    data, files = _lapse(tmp_path)
+    imaging = data.manifest.imaging
+    assert imaging is not None
+    assert imaging.moments_per_channel == 8
+    assert imaging.time_index == 0
+
+    images = load_images(data.manifest, files, [])
+
+    for image in images:
+        assert len(image.channel_pixels) == 2, "the shapes and the stain, not twelve planes"
+        assert image.planes == 8, "the moments each channel holds"
+        assert image.pixels.ndim == 2
+
+
+def test_following_objects_in_such_a_file_follows_the_moments_of_one_channel(
+    tmp_path: Path,
+) -> None:
+    """Every plane of the file would be each object twice: once in each stain."""
+    from nexus.datasets.images import read_planes
+
+    data, files = _lapse(tmp_path)
+    name = next(iter(data.planes))
+
+    frames = read_planes(files[name], imaging=data.manifest.imaging, channel=0)
+    other = read_planes(files[name], imaging=data.manifest.imaging, channel=1)
+    every = read_planes(files[name])
+
+    assert frames.shape[0] == 8
+    assert every.shape[0] == 16
+    assert frames.mean() > other.mean() * 3, "the stain channel holds the discs and nothing else"
+    assert np.allclose(frames, every[:8])
+    assert np.allclose(other, every[8:])
+
+
+def test_a_lapse_reports_as_many_tracks_as_there_are_objects_not_twice_as_many(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Read as 16 frames instead of 8 moments, each object is followed once per channel."""
+    data, _ = _lapse(tmp_path)
+    planted = sum(len(paths) for paths in data.tracks.values())
+
+    parsed = run(tmp_path, data, track_objects=True, maximum_step_px=15, segmentation_channel=0)
+    assert abs(parsed.track_count - planted) <= 2
+    assert parsed.frames_channel == 0
+
+    monkeypatch.setattr(
+        "nexus.engines.imaging.engine.read_planes",
+        lambda path, **_: images_module.read_planes(path),
+    )
+    blind = run(tmp_path, data, track_objects=True, maximum_step_px=15)
+    assert blind.track_count > planted * 1.5, "every object twice, each run cut at the channel"
+
+
+def test_a_file_cannot_be_split_along_depths_and_moments_at_once(tmp_path: Path) -> None:
+    with pytest.raises(ValidationError, match="three axes in one stack"):
+        Imaging(
+            planes_are=StackAxis.CHANNEL,
+            depths_per_channel=3,
+            moments_per_channel=4,
+            time_index=0,
+            projection=Projection.MAXIMUM,
+        )
+    with pytest.raises(ValidationError, match="which moment the still measurements describe"):
+        Imaging(planes_are=StackAxis.CHANNEL, moments_per_channel=4)
+    with pytest.raises(ValidationError, match="needs both 'frames' and 'stain'"):
+        SyntheticImageConfig(dataset_id="synthetic-lapse", interleaved_stain=True, frames=4)

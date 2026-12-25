@@ -41,6 +41,73 @@ def _zoom(name: str) -> list[dict[str, Any]]:
     ]
 
 
+# Vega fits a quantitative domain to the data, which puts the longest bar or rule on the frame
+# line, where it reads as one that ran off the edge.
+def _roomy(*columns: Sequence[float], margin: float = 0.05) -> list[float]:
+    seen = [float(value) for column in columns for value in column]
+    low, high = min(seen), max(seen)
+    room = (high - low) * margin or 1.0
+    return [low - room, high + room]
+
+
+# A diagonal reference line stands for "these two agree", and it only reads that way at 45
+# degrees, which needs a panel as tall as it is wide.
+_SQUARE = 420
+
+
+def _square(spec: dict[str, Any]) -> None:
+    spec["width"] = _SQUARE
+    spec["height"] = _SQUARE
+
+
+# A map whose two axes are in the same units (an ordination, an MDS placement, a projection)
+# tells the reader to judge distance, and a panel that stretches one axis to fill the page makes
+# that reading wrong. These give the panel the data's own shape instead of the container's.
+_MAP_WIDTH = 640
+_MAP_SHORTEST = 200
+_MAP_TALLEST = 520
+_MAP_MARGIN = 0.06
+
+
+def _isometric(
+    spec: dict[str, Any], values: Sequence[Mapping[str, Any]], across: str, up: str
+) -> None:
+    horizontal = [float(row[across]) for row in values]
+    vertical = [float(row[up]) for row in values]
+    wide = (max(horizontal) - min(horizontal)) * (1 + 2 * _MAP_MARGIN)
+    high = (max(vertical) - min(vertical)) * (1 + 2 * _MAP_MARGIN)
+    if wide <= 0 or high <= 0:
+        return
+    tall = _MAP_WIDTH * high / wide
+    if tall < _MAP_SHORTEST:
+        # A flat cloud would be a letterbox, so show more of the short axis rather than squash it.
+        tall = _MAP_SHORTEST
+        high = wide * _MAP_SHORTEST / _MAP_WIDTH
+    elif tall > _MAP_TALLEST:
+        tall = _MAP_TALLEST
+        wide = high * _MAP_WIDTH / _MAP_TALLEST
+    spec["width"] = _MAP_WIDTH
+    spec["height"] = round(tall)
+    for field, axis, span in ((across, "x", wide), (up, "y", high)):
+        middle = (max(row[field] for row in values) + min(row[field] for row in values)) / 2
+        spec["encoding"][axis]["scale"] = {"domain": [middle - span / 2, middle + span / 2]}
+
+
+# Vega-Lite draws a legend entry for every name in a scale's domain, whether or not anything in
+# the picture uses it. A colour for a state that did not happen reads as a state nobody noticed.
+def _shown(
+    domain: Sequence[str],
+    colours: Sequence[str],
+    values: Collection[Mapping[str, Any]],
+    field: str,
+) -> dict[str, list[str]]:
+    present = {str(row[field]) for row in values if row.get(field) is not None}
+    kept = [pair for pair in zip(domain, colours, strict=True) if pair[0] in present]
+    if not kept:
+        kept = list(zip(domain, colours, strict=True))
+    return {"domain": [name for name, _ in kept], "range": [colour for _, colour in kept]}
+
+
 @dataclass(frozen=True)
 class Figure:
     key: str
@@ -200,6 +267,7 @@ def roc_curve(metrics: Mapping[str, Any], name: str) -> Figure | None:
             "title": "Recall (true positive rate)",
         },
     }
+    _square(spec)
     return Figure(
         key="roc_curve",
         title=spec["title"]["text"],
@@ -271,6 +339,9 @@ def precision_recall_curve(metrics: Mapping[str, Any], name: str) -> Figure | No
             "title": "Precision",
         },
     }
+    # Square, as the ROC curve beside it is: two 0-to-1 pictures of the same model drawn at
+    # different shapes read as two different kinds of thing.
+    _square(spec)
     return Figure(
         key="precision_recall_curve",
         title=spec["title"]["text"],
@@ -327,6 +398,7 @@ def calibration(metrics: Mapping[str, Any], name: str) -> Figure | None:
             "title": "Share that were positive",
         },
     }
+    _square(spec)
     return Figure(
         key="calibration",
         title=spec["title"]["text"],
@@ -358,11 +430,13 @@ def volcano(
         for feature in shown
         if feature["feature_id"] in set(labelled) and feature["q_value"] <= rate
     }
-    wanted = set(
-        sorted(
-            wanted, key=lambda name: next(f["q_value"] for f in shown if f["feature_id"] == name)
-        )[:_LABELS]
-    )
+    ranked = sorted(
+        wanted, key=lambda name: next(f["q_value"] for f in shown if f["feature_id"] == name)
+    )[:_LABELS]
+    wanted = set(ranked)
+    # Two features with nearly the same q sit nearly on top of each other, and so did their
+    # names. Alternating above and below by rank pulls neighbours apart.
+    below = {name for position, name in enumerate(ranked) if position % 2}
     values = [
         {
             "Feature": feature["feature_id"],
@@ -371,11 +445,10 @@ def volcano(
             "q-value": feature["q_value"],
             "Significant": "q <= " + f"{rate:g}" if feature["q_value"] <= rate else f"q > {rate:g}",
             "Label": feature["feature_id"] if feature["feature_id"] in wanted else "",
+            "Under": feature["feature_id"] in below,
         }
         for feature in shown
     ]
-    low = min(point["log2 fold change"] for point in values)
-    high = max(point["log2 fold change"] for point in values)
     subtitle = (
         f"{differential['significant_features']} of {differential['tested_features']} tested "
         f"features differ at a false discovery rate of {rate:g}. {differential['method']}"
@@ -396,15 +469,13 @@ def volcano(
     spec["layer"] = [
         {
             # Needs its own data. Sharing the volcano's draws the line once per feature.
-            "data": {
-                "values": [
-                    {"at": low, "level": -math.log10(rate)},
-                    {"at": high, "level": -math.log10(rate)},
-                ]
-            },
-            "mark": {"type": "line", "color": GUIDE, "strokeDash": [4, 4]},
+            "data": {"values": [{"level": -math.log10(rate)}]},
+            # Across the whole panel, not just the span of the data: the threshold holds
+            # everywhere, and a line that stops reads as one that only applies where it is drawn.
+            "mark": {"type": "rule", "color": GUIDE, "strokeDash": [4, 4]},
             "encoding": {
-                "x": {"field": "at", "type": "quantitative"},
+                "x": {"value": 0},
+                "x2": {"value": "width"},
                 "y": {"field": "level", "type": "quantitative"},
             },
         },
@@ -434,7 +505,7 @@ def volcano(
             # Keeps names inside the frame. Has to go on the mark; it's ignored in the encoding.
             "mark": {
                 "type": "text",
-                "dy": -9,
+                "dy": {"expr": "datum.Under ? 14 : -9"},
                 "fontSize": 10,
                 "clip": False,
                 "align": {"expr": "datum['log2 fold change'] > 0 ? 'right' : 'left'"},
@@ -498,7 +569,7 @@ def projection(pca: Mapping[str, Any], colour_by: str = "groups") -> Figure | No
         "color": {
             "field": naming,
             "type": "nominal",
-            "scale": {"range": [ACCENT, CONTRAST, MUTED]},
+            "scale": _named(values, naming),
         },
         "tooltip": [
             {"field": "Sample", "type": "nominal"},
@@ -507,6 +578,7 @@ def projection(pca: Mapping[str, Any], colour_by: str = "groups") -> Figure | No
             {"field": "PC2", "type": "quantitative", "format": ".3f"},
         ],
     }
+    _isometric(spec, values, "PC1", "PC2")
     spec["params"] = [
         *_zoom("projection_zoom"),
         {"name": "pick", "select": {"type": "point", "fields": [naming]}, "bind": "legend"},
@@ -677,7 +749,7 @@ def ordination(result: Mapping[str, Any]) -> Figure | None:
         "color": {
             "field": "Group",
             "type": "nominal",
-            "scale": {"range": [ACCENT, CONTRAST, MUTED]},
+            "scale": _named(values, "Group"),
         },
         "tooltip": [
             {"field": "Sample", "type": "nominal"},
@@ -686,6 +758,7 @@ def ordination(result: Mapping[str, Any]) -> Figure | None:
             {"field": "Axis 2", "type": "quantitative", "format": ".3f"},
         ],
     }
+    _isometric(spec, values, "Axis 1", "Axis 2")
     spec["params"] = [
         *_zoom("ordination_zoom"),
         {"name": "group", "select": {"type": "point", "fields": ["Group"]}, "bind": "legend"},
@@ -784,6 +857,20 @@ def sampling_fraction(result: Mapping[str, Any]) -> Figure | None:
     )
 
 
+# A colour scale with no domain hands colours out in whatever order the rows arrive in, so one
+# group can be teal in one figure of a report and amber in the next.
+def _named(values: Sequence[Mapping[str, Any]], field: str) -> dict[str, Any]:
+    names = sorted(
+        {str(row[field]) for row in values if row.get(field) is not None}, key=_cluster_order
+    )
+    return {"domain": names, "range": list(_range_for(names))[: len(names)]}
+
+
+# Result fields are named in code, and "observed_taxa" read straight into a figure's title.
+def _said(name: str) -> str:
+    return name.replace("_", " ").capitalize()
+
+
 def diversity(result: Mapping[str, Any], metric: str = "shannon") -> Figure | None:
     samples = result.get("diversity") or []
     if len(samples) < 4 or metric not in (samples[0] if samples else {}):
@@ -807,14 +894,17 @@ def diversity(result: Mapping[str, Any], metric: str = "shannon") -> Figure | No
         (item for item in result.get("diversity_comparisons") or [] if item["metric"] == metric),
         None,
     )
+    # A result stored before a field existed does not carry it, and these figures are drawn
+    # from the stored result, so anything the schema gives a default is read with one here too.
+    # Seven microbiome runs from December 22nd and 23rd have no `test` key at all.
     measured = (
-        f" {comparison['test']}: p {comparison['p_value']:.3f}, one value per "
+        f" {comparison.get('test', 'Welch t-test')}: p {comparison['p_value']:.3f}, one value per "
         f"{comparison.get('unit', 'sample')}."
         if comparison
         else ""
     )
     spec = _base(
-        f"{metric.capitalize()} diversity by group",
+        f"{_said(metric)} diversity by group",
         f"{len(values)} samples.{measured} Every sample is drawn, not only the summary, because "
         "a difference in means over a handful of samples is worth seeing in full.",
         values,
@@ -846,13 +936,15 @@ def diversity(result: Mapping[str, Any], metric: str = "shannon") -> Figure | No
         "y": {
             "field": "Value",
             "type": "quantitative",
-            "scale": {"zero": False},
-            "title": f"{metric.capitalize()} index",
+            # Padding: a point sits on its value, so the highest and lowest samples were drawn
+            # half outside the frame.
+            "scale": {"zero": False, "padding": 12},
+            "title": f"{_said(metric)} index",
         },
         "color": {
             "field": "Group",
             "type": "nominal",
-            "scale": {"range": [ACCENT, CONTRAST, MUTED]},
+            "scale": _named(values, "Group"),
             "legend": None,
         },
     }
@@ -863,6 +955,107 @@ def diversity(result: Mapping[str, Any], metric: str = "shannon") -> Figure | No
         note=(
             "The black tick is the group's mean. Rarefaction makes these values depend on the "
             "seed the run used."
+        ),
+    )
+
+
+def group_spread(result: Mapping[str, Any]) -> Figure | None:
+    """Every sample's distance to the centre it was tested against, which is what PERMDISP's
+    p-value is an average of.
+    """
+    spread = result.get("dispersion") or {}
+    samples = list(spread.get("samples") or [])
+    if len(samples) < 6:
+        return None
+    seen: dict[str, int] = {}
+    values = []
+    for sample in samples:
+        seen[sample["group"]] = seen.get(sample["group"], 0) + 1
+        values.append(
+            {
+                "Group": sample["group"],
+                "Distance": sample["distance"],
+                "Sample": sample["sample_id"],
+                "Level": sample.get("level") or "all samples",
+                "Place": f"{seen[sample['group']]:04d}",
+            }
+        )
+    held = list(spread.get("adjusted_for") or [])
+    cells = bool(spread.get("cell_centres"))
+    centre = "its own group and covariate level" if held and cells else "its own group"
+    spec = _base(
+        "How far each sample sits from its group's centre",
+        f"{len(values)} samples, each one's distance to the centre of {centre} in the ordination "
+        f"space. {spread.get('test', 'PERMDISP')}: p {float(spread.get('p_value', 1.0)):.3f}. A "
+        "group spread wide here can separate from another without any taxon differing in the "
+        "same direction across its samples.",
+        values,
+    )
+    tooltip = [
+        {"field": "Sample", "type": "nominal"},
+        {"field": "Group", "type": "nominal"},
+        {"field": "Distance", "type": "quantitative", "format": ".3f"},
+    ]
+    if held:
+        tooltip.insert(2, {"field": "Level", "type": "nominal", "title": ", ".join(held)})
+    spec["layer"] = [
+        {
+            "mark": {"type": "point", "filled": True, "size": 60, "opacity": 0.7},
+            "encoding": {
+                "xOffset": {"field": "Place", "type": "nominal"},
+                "tooltip": tooltip,
+            },
+        },
+        {
+            "mark": {"type": "tick", "thickness": 3, "size": 46},
+            "encoding": {
+                "y": {"field": "Distance", "type": "quantitative", "aggregate": "mean"},
+                "color": {"value": "#333333"},
+            },
+        },
+    ]
+    # Coloured by the covariate where one is held still, because the question the colour answers
+    # is whether one level sits further out than the other; by group otherwise, which the x axis
+    # already says, so that legend is dropped.
+    colour: dict[str, Any] = (
+        {
+            "field": "Level",
+            "type": "nominal",
+            "title": ", ".join(held),
+            "scale": {"range": [ACCENT, CONTRAST, MUTED]},
+        }
+        if held
+        else {
+            "field": "Group",
+            "type": "nominal",
+            "scale": {"range": [ACCENT, CONTRAST, MUTED]},
+            "legend": None,
+        }
+    )
+    spec["encoding"] = {
+        "x": {"field": "Group", "type": "nominal", "title": None, "axis": {"labelAngle": 0}},
+        "y": {
+            "field": "Distance",
+            "type": "quantitative",
+            "scale": {"zero": False},
+            "title": "Distance to its centre",
+        },
+        "color": colour,
+    }
+    return Figure(
+        key="group_spread",
+        title=spec["title"]["text"],
+        spec=spec,
+        note=(
+            "The black tick is the group's mean, which is the number the report quotes. The "
+            "distances come from the real axes of the ordination; a cohort whose dissimilarity "
+            "sits partly on imaginary axes has some of its spread left out of this picture."
+            + (
+                " The labels were drawn within the covariate, so a level sitting further out "
+                "than the other does not by itself make the groups differ."
+                if held
+                else ""
+            )
         ),
     )
 
@@ -908,15 +1101,20 @@ def differential_taxa(result: Mapping[str, Any], limit: int = 25) -> Figure | No
         "x": {
             "field": "Difference",
             "type": "quantitative",
+            # Bars run both ways from zero, so neither end is anchored and the longest one lands
+            # on the frame.
+            "scale": {"domain": _roomy([row["Difference"] for row in values])},
             "title": f"Difference in centred log-ratio ({naming})",
         },
         "color": {
             "field": "Status",
             "type": "nominal",
-            "scale": {
-                "domain": ["q <= 0.05", "q > 0.05", "reported in blank controls"],
-                "range": [ACCENT, MUTED, CONTRAST],
-            },
+            "scale": _shown(
+                ["q <= 0.05", "q > 0.05", "reported in blank controls"],
+                [ACCENT, MUTED, CONTRAST],
+                values,
+                "Status",
+            ),
             "legend": {"title": None},
         },
         "tooltip": [
@@ -1010,10 +1208,12 @@ def property_space(result: Mapping[str, Any]) -> Figure | None:
                 "color": {
                     "field": "Rule of five",
                     "type": "nominal",
-                    "scale": {
-                        "domain": ["passes", "1 violations", "2 violations", "3 violations"],
-                        "range": [ACCENT, CONTRAST, ALERT, MUTED],
-                    },
+                    "scale": _shown(
+                        ["passes", "1 violations", "2 violations", "3 violations"],
+                        [ACCENT, CONTRAST, ALERT, MUTED],
+                        values,
+                        "Rule of five",
+                    ),
                     "legend": {"title": "Rule of five"},
                 },
                 "tooltip": [
@@ -1145,6 +1345,7 @@ def figures_for(kind: str, result: Mapping[str, Any]) -> list[Figure]:
         if result.get("expression_block"):
             built.append(heatmap(result["expression_block"]))
             built.append(feature_distributions(result))
+        built.append(group_balance(result.get("quality") or {}))
         built.append(sample_quality(result.get("quality") or {}))
     elif kind == "external_validation":
         name = result.get("model_name", "the model")
@@ -1160,7 +1361,9 @@ def figures_for(kind: str, result: Mapping[str, Any]) -> list[Figure]:
             diversity(result, "shannon"),
             diversity(result, "observed_taxa"),
             differential_taxa(result),
+            group_spread(result),
             sampling_fraction(result),
+            contamination_screen(result),
             taxon_shares(result),
         ]
     elif kind == "compound_profile":
@@ -1182,6 +1385,7 @@ def figures_for(kind: str, result: Mapping[str, Any]) -> list[Figure]:
             field_position(result),
             illumination_field(result),
             object_tracks(result),
+            object_growth(result),
         ]
     elif kind == "protein_sequence_analysis":
         built += [
@@ -1240,6 +1444,7 @@ def object_sizes(result: Mapping[str, Any], limit: int = 5000) -> Figure | None:
         ),
         values,
     )
+    named = sorted({str(row["Group"]) for row in values})
     spec["mark"] = {"type": "bar", "opacity": 0.75}
     spec["encoding"] = {
         "x": {
@@ -1248,17 +1453,39 @@ def object_sizes(result: Mapping[str, Any], limit: int = 5000) -> Figure | None:
             "bin": {"maxbins": 40},
             "title": f"Area ({unit})",
         },
-        "y": {"aggregate": "count", "type": "quantitative", "title": "Objects"},
+        "y": {
+            "aggregate": "count",
+            "type": "quantitative",
+            "title": "Objects",
+            "axis": {"tickMinStep": 1},
+        },
         "color": {
             "field": "Group",
             "type": "nominal",
-            "scale": {"range": [ACCENT, CONTRAST, MUTED]},
+            # Named and sorted, so a group keeps its colour between this figure and the next.
+            "scale": {"domain": named, "range": list(_range_for(named))[: len(named)]},
         },
         "tooltip": [
             {"field": "Group", "type": "nominal"},
             {"aggregate": "count", "type": "quantitative", "title": "Objects"},
         ],
     }
+    if len(named) > 1:
+        # A row each rather than one stack. Stacked, the upper group's bars start wherever the
+        # lower group's end, so its shape is the sum of two distributions and not its own; and
+        # xOffset cannot help, because a binned axis is not a band scale. The rows share both
+        # scales, so the two distributions are read off the same ruler.
+        spec["spec"] = {
+            # A width of its own: a facet child set to the container is laid out by Vega as it
+            # pleases, and "columns" below is then ignored.
+            "width": 340,
+            "height": 170,
+            "mark": spec.pop("mark"),
+            "encoding": spec.pop("encoding"),
+        }
+        spec.pop("width", None)
+        spec.pop("height", None)
+        spec["facet"] = {"field": "Group", "type": "nominal", "columns": 2, "title": None}
     return Figure(
         key="object_sizes",
         title=spec["title"]["text"],
@@ -1266,6 +1493,12 @@ def object_sizes(result: Mapping[str, Any], limit: int = 5000) -> Figure | None:
         note=(
             "Objects touching the border are left out by default, so the largest objects are "
             "under-counted: an object that runs off the frame is never measured."
+            + (
+                " Each group's bars start at zero, so the heights are counts of that group and "
+                "not of the two together."
+                if len(named) > 1
+                else ""
+            )
         ),
     )
 
@@ -1387,6 +1620,8 @@ def field_position(result: Mapping[str, Any], limit: int = _FIELD_POINTS) -> Fig
             "field": "Intensity",
             "type": "quantitative",
             "title": "Mean intensity inside the object",
+            # Kept at zero on purpose. Cropped to the cloud, a drift of a couple of per cent
+            # fills the panel and reads as a broken instrument. The size is in the subtitle.
             "scale": {"zero": True},
         },
     }
@@ -1397,7 +1632,8 @@ def field_position(result: Mapping[str, Any], limit: int = _FIELD_POINTS) -> Fig
         note=(
             "A slope means the same object reads differently depending on where in the frame it "
             "sat, which a measured flat field divides out. A flat cloud is what a corrected run, "
-            "or an evenly lit instrument, looks like."
+            "or an evenly lit instrument, looks like. The axis starts at zero, so a cloud that "
+            "looks flat here can still hold the drift the subtitle gives in per cent."
         ),
     )
 
@@ -1457,6 +1693,122 @@ def illumination_field(result: Mapping[str, Any]) -> Figure | None:
             "A gain above one is a part of the field the instrument lit brightly, which the "
             "correction divides down. The blocks are averages of the measured field; the field "
             "is in the dataset."
+        ),
+    )
+
+
+def object_growth(result: Mapping[str, Any], limit: int = _TRACKED_IMAGE_LIMIT) -> Figure | None:
+    """Each tracked object's area against the frames it was seen in, with its own fitted rate.
+
+    The summary is one number per object and a test over those numbers; this is the only way to
+    see whether a rate is a steady change, a jump between two frames, or one strange moment.
+    """
+    growth = result.get("growth")
+    tracks = [
+        track
+        for track in result.get("tracks") or []
+        if track.get("areas")
+        and track.get("seen_in")
+        and track.get("area_per_frame_px") is not None
+    ]
+    if growth is None or len(tracks) < 2:
+        return None
+    drawn = tracks[:limit]
+    scaled = all(track.get("mean_step_um") is not None for track in drawn)
+    values = [
+        {
+            "Frame": frame,
+            "Area": area,
+            "Track": f"{track['image']} #{track['identifier']}",
+            "Rate": track["area_per_frame_px"],
+            "Image": track["image"],
+        }
+        for track in drawn
+        for frame, area in zip(track["seen_in"], track["areas"], strict=True)
+    ]
+    rate = float(growth["median_area_per_frame_px"])
+    direction = "grew" if rate > 0 else "shrank"
+    others = len(tracks) - len(drawn)
+    spec = _base(
+        f"Area over the frames, for {len(drawn)} objects",
+        f"One line per object, coloured by the rate fitted to that line alone. The median object "
+        f"{direction} by {abs(rate):.2f} pixels of area a frame, and over the "
+        f"{growth['tracks']} objects long enough to fit, that rate differs from nothing with "
+        f"p = {float(growth['p_value']):.3g}. A line that steps rather than slopes is a "
+        "segmentation that changed its mind, not an object that changed size."
+        + (f" {others} shorter tracks are not drawn." if others > 0 else "")
+        + (
+            " A pixel size is known, but the areas are drawn in pixels, as the rate is."
+            if scaled
+            else ""
+        ),
+        values,
+    )
+    rates = [float(track["area_per_frame_px"]) for track in drawn]
+    furthest = max(abs(value) for value in rates) or 1.0
+    # Only diverge where the objects actually go both ways; a legend showing a colour nothing
+    # here has says there are shrinking objects when there are none.
+    if min(rates) >= 0:
+        colours, domain = [MUTED, ACCENT], [0.0, furthest]
+    elif max(rates) <= 0:
+        colours, domain = [CONTRAST, MUTED], [-furthest, 0.0]
+    else:
+        colours, domain = [CONTRAST, MUTED, ACCENT], [-furthest, 0.0, furthest]
+    spec["layer"] = [
+        {
+            "mark": {"type": "line", "strokeWidth": 1.5, "opacity": 0.8, "point": False},
+            "encoding": {
+                "color": {
+                    "field": "Rate",
+                    "type": "quantitative",
+                    "scale": {"range": colours, "domain": domain},
+                    "legend": {"title": "Pixels a frame"},
+                },
+                "detail": {"field": "Track", "type": "nominal"},
+                "order": {"field": "Frame", "type": "quantitative"},
+            },
+        },
+        {
+            "mark": {"type": "point", "filled": True, "size": 14, "opacity": 0.45},
+            "encoding": {
+                "color": {
+                    "field": "Rate",
+                    "type": "quantitative",
+                    "scale": {"range": colours, "domain": domain},
+                    "legend": None,
+                },
+            },
+        },
+    ]
+    spec["encoding"] = {
+        "x": {
+            "field": "Frame",
+            "type": "quantitative",
+            "title": "Frame",
+            "scale": {"zero": False},
+            # Frames are counted, so halves on the axis would be moments that do not exist.
+            "axis": {"tickMinStep": 1, "format": "d"},
+        },
+        "y": {
+            "field": "Area",
+            "type": "quantitative",
+            "title": "Area (pixels)",
+            "scale": {"zero": False},
+        },
+        "tooltip": [
+            {"field": "Track", "type": "nominal"},
+            {"field": "Frame", "type": "quantitative"},
+            {"field": "Area", "type": "quantitative", "format": ".0f"},
+            {"field": "Rate", "type": "quantitative", "format": ".2f", "title": "Pixels a frame"},
+        ],
+    }
+    return Figure(
+        key="object_growth",
+        title=spec["title"]["text"],
+        spec=spec,
+        note=(
+            "The rate is fitted to each object's own areas, so an object followed through few "
+            "frames carries as much weight in the test as one followed through many."
         ),
     )
 
@@ -1585,24 +1937,29 @@ def image_quality(result: Mapping[str, Any]) -> Figure | None:
         "set are worse, not whether any is good.",
         values,
     )
+    named = sorted({str(row["Group"]) for row in values})
     spec["mark"] = {"type": "circle", "size": 90, "opacity": 0.8}
     spec["encoding"] = {
         "x": {
             "field": "Focus",
             "type": "quantitative",
-            "scale": {"zero": False, "type": "log"},
+            # A log scale nices its domain out to whole powers of ten, which put a set whose
+            # focus runs 0.0023 to 0.0026 inside a panel spanning 0.001 to 0.01, with the
+            # differences between images squashed to nothing. The figure is about those
+            # differences, so the domain holds the data and the padding is in pixels.
+            "scale": {"zero": False, "type": "log", "nice": False, "padding": 14},
             "title": "Focus (variance of the Laplacian, log scale)",
         },
         "y": {
             "field": "Signal to noise",
             "type": "quantitative",
-            "scale": {"zero": False},
+            "scale": {"zero": False, "padding": 14},
             "title": "Signal to noise",
         },
         "color": {
             "field": "Group",
             "type": "nominal",
-            "scale": {"range": [ACCENT, CONTRAST, MUTED]},
+            "scale": {"domain": named, "range": list(_range_for(named))[: len(named)]},
         },
         "size": {"field": "Objects", "type": "quantitative", "title": "Objects"},
         "tooltip": [
@@ -1684,8 +2041,8 @@ def measure_differences(result: Mapping[str, Any]) -> Figure | None:
         spec=spec,
         note=(
             "One image is one observation, so a set of ten images is a sample of ten however "
-            "many objects it holds. The eight measures are correlated, which the correction "
-            "does not know."
+            "many objects it holds. The measures drawn here are correlated with one another, "
+            "which the correction does not know."
         ),
     )
 
@@ -1696,6 +2053,11 @@ def sequence_lengths(result: Mapping[str, Any]) -> Figure | None:
         return None
     values = [{"Sequence": item["identifier"], "Length": item["length"]} for item in sequences]
     lengths = sorted(point["Length"] for point in values)
+    if lengths[0] == lengths[-1]:
+        # One bin spanning the panel is a solid block of colour, not a distribution. A set where
+        # every sequence is the same length has nothing here to read, and the lengths are in the
+        # run's own table either way.
+        return None
     middle = lengths[len(lengths) // 2]
     spec = _base(
         f"Length of {len(values)} sequences",
@@ -1712,7 +2074,13 @@ def sequence_lengths(result: Mapping[str, Any]) -> Figure | None:
             "bin": {"maxbins": 30},
             "title": "Length (residues)",
         },
-        "y": {"aggregate": "count", "type": "quantitative", "title": "Sequences"},
+        # Whole sequences: without this the axis offers 0.5 and 1.5.
+        "y": {
+            "aggregate": "count",
+            "type": "quantitative",
+            "title": "Sequences",
+            "axis": {"tickMinStep": 1},
+        },
         "tooltip": [{"aggregate": "count", "type": "quantitative", "title": "Sequences"}],
     }
     return Figure(
@@ -1933,7 +2301,15 @@ def cluster_tree(result: Mapping[str, Any]) -> Figure | None:
         },
         {
             "transform": [{"filter": "datum.kind == 'leaf'"}],
-            "mark": {"type": "point", "filled": True, "size": 36},
+            # Outlined: a compound on its own is drawn in the pale grey, and a filled pale
+            # point on white is a point the reader cannot find at all.
+            "mark": {
+                "type": "point",
+                "filled": True,
+                "size": 36,
+                "stroke": INK,
+                "strokeWidth": 0.6,
+            },
             "encoding": {
                 "x": {"field": "Distance", "type": "quantitative"},
                 "y": {"field": "y", "type": "quantitative", "axis": axis},
@@ -2001,6 +2377,7 @@ def _network(
     edges: Sequence[tuple[str, str, float]],
     group_of: Mapping[str, str],
     weight_name: str,
+    group_name: str = "Group",
     seed: int = 0,
     labelled: bool = False,
 ) -> Figure | None:
@@ -2033,6 +2410,7 @@ def _network(
         }
         for first, second, weight in edges
     ]
+    drawn = sorted({str(node["Group"]) for node in nodes}, key=_cluster_order)
     spec = _base(title, subtitle, nodes)
     hidden = {"type": "quantitative", "axis": None, "scale": {"domain": [-0.05, 1.05]}}
     spec["layer"] = [
@@ -2062,8 +2440,11 @@ def _network(
                     "type": "nominal",
                     # Measured colours rather than a scheme nobody here has checked: the three
                     # category colours where three are enough, Okabe and Ito's eight otherwise.
-                    "scale": {"range": list(_range_for(set(group_of.values())))},
-                    "legend": {"title": "Group"} if len(set(group_of.values())) <= 12 else None,
+                    # Counted over the groups DRAWN, not every group the run found: a picture
+                    # holding two of five scaffolds was being given the eight-colour scheme and
+                    # came out in colours the rest of the report does not use.
+                    "scale": {"domain": drawn, "range": list(_range_for(drawn))[: len(drawn)]},
+                    "legend": {"title": group_name} if len(drawn) <= 12 else None,
                 },
                 "tooltip": [
                     {"field": "Name", "type": "nominal"},
@@ -2133,6 +2514,7 @@ def similarity_map(result: Mapping[str, Any], threshold: float = 0.0) -> Figure 
         edges=pairs,
         group_of=scaffold_of,
         weight_name="Tanimoto",
+        group_name="Scaffold",
     )
 
 
@@ -2167,6 +2549,86 @@ def sequence_map(result: Mapping[str, Any]) -> Figure | None:
         edges=pairs,
         group_of=cluster_of,
         weight_name="Identity",
+        group_name="Cluster",
+    )
+
+
+def group_balance(quality: Mapping[str, Any]) -> Figure | None:
+    """How the two groups are spread across the batches."""
+    counts = quality.get("group_batch_counts") or []
+    if not counts:
+        return None
+    batches = {str(item["batch"]) for item in counts}
+    if len(batches) < 2:
+        return None
+    groups = sorted({str(item["group"]) for item in counts})
+    per_batch = dict.fromkeys(batches, 0)
+    for item in counts:
+        per_batch[str(item["batch"])] += int(item["samples"])
+    values = [
+        {
+            "Batch": str(item["batch"]),
+            "Group": str(item["group"]),
+            "Samples": int(item["samples"]),
+            "Share of the batch": int(item["samples"]) / per_batch[str(item["batch"])],
+        }
+        for item in counts
+    ]
+    tallest = max(per_batch.values())
+    association = quality.get("batch_label_association")
+    measured = (
+        f"Cramér's V between batch and group is {float(association):.2f}, where 0 is no "
+        "association and 1 means the batch tells you the group."
+        if association is not None
+        else "No association was measured."
+    )
+    spec = _base(
+        f"The two groups across {len(batches)} batches",
+        f"Samples in each batch, split by group. {measured} A batch holding one group only "
+        "cannot be told apart from the difference the run is looking for.",
+        values,
+    )
+    spec["mark"] = {"type": "bar"}
+    # A handful of batches across the container width draws slabs. One step each instead,
+    # with a gap, or the bars read as a histogram rather than as separate batches.
+    spec["width"] = {"step": 56}
+    spec["height"] = 240
+    spec["config"] = {"scale": {"bandPaddingInner": 0.15}}
+    spec["encoding"] = {
+        "x": {"field": "Batch", "type": "nominal", "axis": {"labelAngle": 0}},
+        "y": {
+            "field": "Samples",
+            "type": "quantitative",
+            "axis": {"tickMinStep": 1, "format": "d"},
+            # A whole-number step nices the top of the scale to the tallest bar exactly, which
+            # draws it flush against the frame and reads as a bar cut off. Leave it some air.
+            "scale": {"domainMax": tallest + max(1, round(tallest * 0.08))},
+        },
+        "color": {
+            "field": "Group",
+            "type": "nominal",
+            "scale": _shown(
+                groups, [ACCENT, CONTRAST, MUTED, ALERT][: len(groups)], values, "Group"
+            ),
+            "legend": {"title": None},
+        },
+        "tooltip": [
+            {"field": "Batch", "type": "nominal"},
+            {"field": "Group", "type": "nominal"},
+            {"field": "Samples", "type": "quantitative"},
+            {"field": "Share of the batch", "type": "quantitative", "format": ".0%"},
+        ],
+    }
+    return Figure(
+        key="group_balance",
+        title="The two groups across the batches",
+        spec=spec,
+        note=(
+            "Bars of the same mixture are a balanced design, where a batch effect pushes both "
+            "groups the same way and cancels. Bars of different mixtures are the case the "
+            "batch correction exists for, and where it cannot be checked: nothing in the "
+            "numbers separates a batch that differs from a group that does."
+        ),
     )
 
 
@@ -2212,7 +2674,7 @@ def sample_quality(quality: Mapping[str, Any]) -> Figure | None:
         "color": {
             "field": "Status",
             "type": "nominal",
-            "scale": {"domain": ["ordinary", "unusual profile"], "range": [ACCENT, CONTRAST]},
+            "scale": _shown(["ordinary", "unusual profile"], [ACCENT, CONTRAST], values, "Status"),
             "legend": {"title": None},
         },
         "tooltip": [
@@ -2291,10 +2753,9 @@ def activity_fit(result: Mapping[str, Any], title: str = "") -> Figure | None:
                 "color": {
                     "field": "Chemistry",
                     "type": "nominal",
-                    "scale": {
-                        "domain": ["inside the domain", "outside it"],
-                        "range": [ACCENT, CONTRAST],
-                    },
+                    "scale": _shown(
+                        ["inside the domain", "outside it"], [ACCENT, CONTRAST], values, "Chemistry"
+                    ),
                     "legend": {"title": "Chemistry"},
                 },
                 "tooltip": [
@@ -2310,20 +2771,25 @@ def activity_fit(result: Mapping[str, Any], title: str = "") -> Figure | None:
             },
         },
     ]
+    # Both axes carry the same quantity, so they share one domain and a square panel. Without
+    # that the line of perfect prediction is drawn at whatever angle the container gives it, and
+    # a point's distance from it means different things up and across.
+    both = _roomy([low, high])
     spec["encoding"] = {
         "x": {
             "field": "Measured",
             "type": "quantitative",
-            "scale": {"nice": True, "zero": False},
+            "scale": {"domain": both},
             "axis": {"title": f"Measured {result.get('activity_column', 'activity')}"},
         },
         "y": {
             "field": "Predicted",
             "type": "quantitative",
-            "scale": {"nice": True, "zero": False},
+            "scale": {"domain": both},
             "axis": {"title": axis},
         },
     }
+    _square(spec)
     return Figure(
         key="activity_fit",
         title=title or "Measured against predicted",
@@ -2530,6 +2996,7 @@ def term_network(result: Mapping[str, Any]) -> Figure | None:
         edges=pairs,
         group_of={name: ("rising" if name in rising else "steady") for name in joined},
         weight_name="Shared records",
+        group_name="Over the years",
         labelled=True,
     )
 
@@ -2954,6 +3421,7 @@ def distance_map(result: Mapping[str, Any], limit: int = 3000) -> Figure | None:
             {"field": "Axis 2", "type": "quantitative", "format": ".3f"},
         ],
     }
+    _isometric(spec, values, "Axis 1", "Axis 2")
     spec["params"] = [
         *_zoom("distance_map_zoom"),
         {"name": "cluster", "select": {"type": "point", "fields": [naming]}, "bind": "legend"},
@@ -3028,6 +3496,11 @@ def substitution_effects(result: Mapping[str, Any], limit: int = 15) -> Figure |
         "x": {
             "field": "Mean change",
             "type": "quantitative",
+            # Vega fits the domain to the data exactly, so the widest rule ends on the frame
+            # itself and reads as one that was cut off. Give it room on both sides.
+            "scale": {
+                "domain": _roomy([row["Low"] for row in values], [row["High"] for row in values])
+            },
             "title": "Mean change in the activity",
         },
         "tooltip": [
@@ -3361,7 +3834,18 @@ def survival_curves(result: Mapping[str, Any]) -> Figure | None:
             "field": "Group",
             "type": "nominal",
             "scale": {"range": _range_for({str(curve.get("name", "")) for curve in drawn})},
-            "legend": {"title": "Group"} if len(drawn) > 1 else None,
+            # The band layer is drawn at a seventh of full opacity, and without this the
+            # legend copies it: pale squares to match against solid lines.
+            "legend": (
+                {
+                    "title": "Group",
+                    "symbolOpacity": 1,
+                    "symbolType": "stroke",
+                    "symbolStrokeWidth": 3,
+                }
+                if len(drawn) > 1
+                else None
+            ),
         },
     }
     return Figure(
@@ -3551,7 +4035,8 @@ def hazard_over_time(result: Mapping[str, Any]) -> Figure | None:
     spec = _base(
         "Did each effect hold still?",
         f"Scaled Schoenfeld residuals over {check.get('events', len(values))} events, with the "
-        f"line whose slope the test measures. {moved_count} of {len(terms)} terms drawn here "
+        f"line whose slope the test measures. {moved_count} of {len(terms)} "
+        f"{'term' if len(terms) == 1 else 'terms'} drawn here "
         "moved over the follow-up. A model with one hazard ratio per term claims these have no "
         "trend.",
         values,
@@ -3601,22 +4086,31 @@ def hazard_over_time(result: Mapping[str, Any]) -> Figure | None:
         "height": 190,
         "layer": layers,
         "encoding": {
-            "x": {"field": axis, "type": "quantitative", "title": axis},
+            # Padding on both: a point sits ON its value, so the earliest event and the lowest
+            # residual were drawn half outside the panel and read as cut off.
+            "x": {
+                "field": axis,
+                "type": "quantitative",
+                "title": axis,
+                "scale": {"padding": 8},
+            },
             # Each term sits at its own coefficient, so a shared scale would squash every
             # cloud into a band. The question is the trend within a panel, not the heights.
             "y": {
                 "field": "Log hazard",
                 "type": "quantitative",
                 "title": "Log hazard ratio",
-                "scale": {"zero": False},
+                "scale": {"zero": False, "padding": 8},
             },
             "color": {
                 "field": "Held still",
                 "type": "nominal",
-                "scale": {
-                    "domain": ["nothing says it moved", "no, the ratio moved"],
-                    "range": [ACCENT, ALERT],
-                },
+                "scale": _shown(
+                    ["nothing says it moved", "no, the ratio moved"],
+                    [ACCENT, ALERT],
+                    values,
+                    "Held still",
+                ),
                 "legend": {"title": "The test's verdict"},
             },
         },
@@ -3835,6 +4329,100 @@ def _shares(
     )
 
 
+def contamination_screen(result: Mapping[str, Any]) -> Figure | None:
+    """Every taxon's share of a blank against its share of a sample, which is the one signal that
+    found every planted contaminant at every level (decision 234).
+    """
+    points = list(result.get("contamination_screen") or [])
+    if len(points) < 6:
+        return None
+    # The same floor the screen itself uses: a taxon in neither has no ratio, and a log axis
+    # cannot draw a zero. Said in the note rather than hidden.
+    floor = 1e-6
+    values = [
+        {
+            "Taxon": point["taxon_id"],
+            "In samples": max(float(point["sample_share"]), floor),
+            "In blanks": max(float(point["blank_share"]), floor),
+            "Ratio": float(point["share_ratio"]),
+            "Prevalence p": float(point["prevalence_score"]),
+            "Called": "Suspected" if point["suspect"] else "Not flagged",
+        }
+        for point in points
+    ]
+    flagged = sum(1 for value in values if value["Called"] == "Suspected")
+    smallest = min(value["In samples"] for value in values)
+    largest = max(value["In samples"] for value in values)
+    spec = _base(
+        "What the blanks say about each taxon",
+        f"{len(values)} taxa, {flagged} of them flagged. A taxon above the line holds a larger "
+        "share of a blank's reads than of a sample's, which is what reagent contamination looks "
+        "like whether or not it is in every sample. Nothing is removed from the analysis.",
+        values,
+    )
+    spec["layer"] = [
+        {
+            "data": {
+                "values": [
+                    {"In samples": smallest, "In blanks": smallest},
+                    {"In samples": largest, "In blanks": largest},
+                ]
+            },
+            "mark": {"type": "line", "strokeDash": [4, 4], "color": GUIDE, "size": 1},
+            "encoding": {"color": None, "tooltip": None},
+        },
+        {
+            "mark": {"type": "point", "filled": True, "size": 55, "opacity": 0.7},
+            "encoding": {
+                "tooltip": [
+                    {"field": "Taxon", "type": "nominal"},
+                    {"field": "In samples", "type": "quantitative", "format": ".2e"},
+                    {"field": "In blanks", "type": "quantitative", "format": ".2e"},
+                    {"field": "Ratio", "type": "quantitative", "format": ".2f"},
+                    {"field": "Prevalence p", "type": "quantitative", "format": ".3f"},
+                ]
+            },
+        },
+    ]
+    # A log axis draws a gridline at every minor tick, which on six decades is a grey mesh.
+    # One line a decade.
+    decades = [10.0**power for power in range(-6, 1)]
+    spec["encoding"] = {
+        "x": {
+            "field": "In samples",
+            "type": "quantitative",
+            "scale": {"type": "log"},
+            "axis": {"values": decades, "format": ".0e"},
+            "title": "Mean share of a sample's reads",
+        },
+        "y": {
+            "field": "In blanks",
+            "type": "quantitative",
+            "scale": {"type": "log"},
+            "axis": {"values": decades, "format": ".0e"},
+            "title": "Mean share of a blank's reads",
+        },
+        "color": {
+            "field": "Called",
+            "type": "nominal",
+            "title": None,
+            "scale": {"domain": ["Suspected", "Not flagged"], "range": [ALERT, MUTED]},
+        },
+    }
+    return Figure(
+        key="contamination_screen",
+        title=spec["title"]["text"],
+        spec=spec,
+        note=(
+            "The dashed line is equal shares. A taxon seen in neither the samples nor the blanks "
+            "is drawn at the screen's own floor of 1e-06 rather than at zero, which a logarithmic "
+            "axis cannot place; those sit in the bottom left corner. The prevalence test, which "
+            "is the other half of the screen, is in the tooltip and in the report's table: it "
+            "answers a different question and a taxon carried by every sample is invisible to it."
+        ),
+    )
+
+
 def taxon_shares(result: Mapping[str, Any]) -> Figure | None:
     """Average community across the cohort."""
     block = result.get("composition") or {}
@@ -3955,7 +4543,8 @@ def feature_distributions(
     }
     spec = _base(
         f"How the {len(chosen)} strongest features are distributed",
-        f"{block['scale'].capitalize()} Each box is the quartiles, the whiskers reach the "
+        f"{block['scale'].capitalize().rstrip('.')}. Each box is the quartiles, the whiskers "
+        "reach the "
         "furthest value within 1.5 interquartile ranges, and every sample is drawn beside them. "
         + ", ".join(f"{name}: {count} samples" for name, count in counted.items())
         + ". Samples: "
@@ -3989,9 +4578,13 @@ def feature_distributions(
                     "color": {
                         "field": "Class",
                         "type": "nominal",
+                        # The project's own colours, as every other two-group figure uses:
+                        # palette.MANY is for the many-cluster case and reads as another study.
+                        # Sorted, because the x axis is, and a legend in the other order hands
+                        # a group one colour here and another in the next figure of the report.
                         "scale": {
-                            "domain": list(dict.fromkeys(groups)),
-                            "range": list(palette.MANY[: len(set(groups))]),
+                            "domain": sorted(set(groups)),
+                            "range": list(_range_for(set(groups)))[: len(set(groups))],
                         },
                         "legend": {"title": None},
                     },

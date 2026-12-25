@@ -40,7 +40,9 @@ class CompoundConfig(EngineConfig):
         le=20_000,
         description="Above this many compounds no tree is built, because it needs every pair",
     )
-    report_neighbours: int = Field(default=500, ge=1, le=100_000)
+    report_neighbours: int = Field(
+        default=500, ge=1, le=100_000, description="Closest pairs listed in the result"
+    )
     standardise: bool = Field(
         default=True,
         description=(
@@ -84,7 +86,10 @@ class CompoundDescriptors(BaseModel):
     fraction_sp3: float
     drug_likeness: float = Field(description="Bickerton's QED, between 0 and 1")
     lipinski_violations: int
-    passes_veber: bool
+    passes_veber: bool = Field(
+        description="At most 10 rotatable bonds and a polar surface of at most 140 square "
+        "angstroms, as Veber's rules have it. An oral drug rule of thumb, not a measurement"
+    )
     alerts: list[StructuralAlert] = Field(
         default_factory=list,
         description="Structural alerts, each with the catalogue that raised it",
@@ -92,11 +97,16 @@ class CompoundDescriptors(BaseModel):
 
 
 class StandardisationSummary(BaseModel):
-    applied: bool
+    applied: bool = Field(
+        description="Whether the run asked for the structures to be cleaned up before describing "
+        "them. The numbers below are zero either way when nothing needed changing"
+    )
     changed: int = Field(default=0, description="Compounds whose structure cleanup altered")
-    desalted: int = 0
-    neutralised: int = 0
-    retautomerised: int = 0
+    desalted: int = Field(default=0, description="Compounds a counter-ion was taken off")
+    neutralised: int = Field(default=0, description="Compounds a charge was balanced on")
+    retautomerised: int = Field(
+        default=0, description="Compounds redrawn as another tautomer of the same molecule"
+    )
     tautomers_skipped: int = Field(
         default=0, description="Too large for tautomer enumeration, so left as drawn"
     )
@@ -116,7 +126,10 @@ class SimilarPair(BaseModel):
     first: str
     second: str
     tanimoto: float
-    same_scaffold: bool
+    same_scaffold: bool = Field(
+        description="The two compounds have the same Bemis-Murcko scaffold, exactly. A pair can "
+        "be very similar and fail this, where the substitution reached the ring system"
+    )
 
 
 class PropertySummary(BaseModel):

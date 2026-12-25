@@ -5,6 +5,8 @@ from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
 from itertools import combinations, pairwise
 
+from scipy import stats
+
 from nexus.datasets.records import LiteratureRecord
 from nexus.engines.clustering import single_linkage
 
@@ -287,3 +289,30 @@ def term_links(
 def _overlapping(first: str, second: str) -> bool:
     """One term is a word of the other."""
     return bool(set(first.split()) & set(second.split()))
+
+
+def changed_shares(
+    terms: Sequence[tuple[str, int, int]], earlier: int, recent: int
+) -> dict[str, tuple[float, float]]:
+    """Per term, the chance of its before-and-after counts if the years told us nothing.
+
+    A share taken over thirty records moves five points when one record moves, so a bare
+    threshold on the change calls most of a small corpus rising. Each term is a 2x2 table of
+    records with and without it, before and after the split, and the answers are corrected over
+    all the terms counted together.
+    """
+    if not terms or earlier < 1 or recent < 1:
+        return {}
+    chances = [
+        float(
+            stats.fisher_exact(
+                [[before, earlier - before], [after, recent - after]], alternative="two-sided"
+            ).pvalue
+        )
+        for _, before, after in terms
+    ]
+    corrected = stats.false_discovery_control(chances)
+    return {
+        term: (chance, float(adjusted))
+        for (term, _, _), chance, adjusted in zip(terms, chances, corrected, strict=True)
+    }

@@ -7,9 +7,15 @@ class LiteratureConfig(EngineConfig):
     minimum_term_count: int = Field(
         default=3, ge=1, le=10_000, description="Terms rarer than this are left out"
     )
-    reported_terms: int = Field(default=40, ge=1, le=1000)
-    reported_journals: int = Field(default=25, ge=1, le=1000)
-    reported_authors: int = Field(default=25, ge=1, le=1000)
+    reported_terms: int = Field(
+        default=40, ge=1, le=1000, description="Commonest terms kept in the result"
+    )
+    reported_journals: int = Field(
+        default=25, ge=1, le=1000, description="Commonest journals kept in the result"
+    )
+    reported_authors: int = Field(
+        default=25, ge=1, le=1000, description="Commonest authors kept in the result"
+    )
     minimum_shared_authors: int = Field(
         default=2,
         ge=1,
@@ -24,7 +30,9 @@ class LiteratureConfig(EngineConfig):
     extra_stop_words: list[str] = Field(
         default_factory=list, max_length=500, description="Words to leave out of the term counts"
     )
-    include_bigrams: bool = True
+    include_bigrams: bool = Field(
+        default=True, description="Count pairs of neighbouring words as terms too"
+    )
 
 
 class YearCount(BaseModel):
@@ -46,6 +54,13 @@ class TermCount(BaseModel):
     earlier_share: float
     recent_share: float
     change: float = Field(description="Recent share minus earlier share, in percentage points")
+    change_p_value: float | None = Field(
+        default=None,
+        description="Fisher's exact test of the term's counts before and against after the split",
+    )
+    change_q_value: float | None = Field(
+        default=None, description="The same after correcting over every term counted"
+    )
 
 
 class SubjectCount(BaseModel):
@@ -96,8 +111,20 @@ class LiteratureResult(BaseModel):
     subjects: list[SubjectCount] = Field(
         default_factory=list, description="The commonest indexing terms, counted over those"
     )
-    term_links: list[TermLink] = []
-    duplicates: list[DuplicateGroup]
+    term_links: list[TermLink] = Field(
+        default_factory=list,
+        description=(
+            "Pairs of the reported terms appearing in the same record, strongest first, up to "
+            "a cap on both the terms considered and the pairs kept"
+        ),
+    )
+    duplicates: list[DuplicateGroup] = Field(
+        default_factory=list,
+        description="Groups of records that look like the same work, up to a cap",
+    )
+    duplicate_group_count: int = Field(
+        default=0, description="Groups of look-alike records found, before the reporting cap"
+    )
     coauthor_groups: list[CoauthorGroup]
     coauthor_group_count: int
     largest_coauthor_group: int

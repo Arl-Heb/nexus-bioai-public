@@ -38,9 +38,11 @@ SUBSTITUENTS = ["C", "CC", "CCC", "OC", "OCC", "N", "NC", "C(=O)O", "C(=O)N", "F
 class SyntheticCompoundConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    dataset_id: str = "synthetic-compounds"
-    seed: int = Field(default=1, ge=0)
-    series: int = Field(default=4, ge=1, le=len(CORES))
+    dataset_id: str = Field(
+        default="synthetic-compounds", description="Name the dataset is written under"
+    )
+    seed: int = Field(default=1, ge=0, description="Seed for the series; same seed, same compounds")
+    series: int = Field(default=4, ge=1, le=len(CORES), description="Scaffolds to build around")
     first_series: int = Field(
         default=0,
         ge=0,
@@ -50,7 +52,7 @@ class SyntheticCompoundConfig(BaseModel):
             "first one did not use, which is what validating on independent chemistry needs"
         ),
     )
-    members: int = Field(default=6, ge=1, le=30)
+    members: int = Field(default=6, ge=1, le=30, description="Compounds per scaffold")
     activity_noise: float = Field(
         default=0.3, ge=0, le=5, description="Standard deviation of the simulated activity"
     )

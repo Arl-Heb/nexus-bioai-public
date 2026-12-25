@@ -106,16 +106,12 @@ def stated_helix_disagreements(
     return disagreeing
 
 
-def _in_register(
-    coordinates: NDArray[np.float64], first: tuple[int, int], second: tuple[int, int]
-) -> int:
+def _in_register(left: NDArray[np.float64], right: NDArray[np.float64]) -> int:
     """Longest run of residues of one stretch whose partner in the other follows in order.
 
     A sheet is two strands side by side, so the test is not that some residues are close but
     that consecutive ones pair with consecutive ones, forward or backward.
     """
-    left = coordinates[first[0] : first[1] + 1]
-    right = coordinates[second[0] : second[1] + 1]
     if not len(left) or not len(right):
         return 0
     gaps = np.linalg.norm(left[:, None, :] - right[None, :, :], axis=2)
@@ -132,28 +128,50 @@ def _in_register(
     return longest
 
 
-def unpaired_strands(chain: StructureChain) -> list[StatedElement]:
-    """Strands the file states that pair with no other strand of the same chain.
-
-    A sheet is held together by its strands pairing, so a stated strand with no partner in its
-    own coordinates is worth naming. It is not by itself a wrong annotation: a strand often
-    pairs with one in another chain, and only this chain is read.
-    """
+def _strand_stretches(chain: StructureChain) -> list[NDArray[np.float64]]:
+    """The coordinates of each stated strand, for pairing against another chain's."""
     if chain.secondary is None:
         return []
+    return [
+        chain.coordinates[start : end + 1]
+        for start, end in _runs(chain.secondary, STRAND)
+        if end < len(chain.coordinates)
+    ]
+
+
+def unpaired_strands(
+    chain: StructureChain, neighbours: Sequence[StructureChain] = ()
+) -> tuple[list[StatedElement], int]:
+    """Strands the file states that pair with no other strand anywhere it was given.
+
+    A sheet is held together by its strands pairing, so a stated strand with no partner in the
+    coordinates is worth naming. `neighbours` are the other chains of the same structure, where
+    a strand's partner commonly is. Returns the lone ones, and how many found their partner only
+    in another chain.
+    """
+    if chain.secondary is None:
+        return [], 0
     runs = _runs(chain.secondary, STRAND)
+    elsewhere = [stretch for other in neighbours for stretch in _strand_stretches(other)]
     lone: list[StatedElement] = []
+    across = 0
     for index, (start, end) in enumerate(runs):
         if end >= len(chain.coordinates):
             break
+        here = chain.coordinates[start : end + 1]
         best = max(
             (
-                _in_register(chain.coordinates, (start, end), other)
+                _in_register(here, chain.coordinates[other[0] : other[1] + 1])
                 for position, other in enumerate(runs)
                 if position != index
             ),
             default=0,
         )
+        if best < _PAIRED_RUN and elsewhere:
+            beside = max((_in_register(here, stretch) for stretch in elsewhere), default=0)
+            if beside >= _PAIRED_RUN:
+                across += 1
+            best = max(best, beside)
         if best < _PAIRED_RUN:
             lone.append(
                 StatedElement(
@@ -164,7 +182,7 @@ def unpaired_strands(chain: StructureChain) -> list[StatedElement]:
                     confirmed_fraction=best / max(end - start + 1, 1),
                 )
             )
-    return lone
+    return lone, across
 
 
 def stated_fraction(chain: StructureChain, code: str) -> float | None:
@@ -188,8 +206,9 @@ def secondary_seed(first: StructureChain, second: StructureChain) -> NDArray[np.
     return align_pairs(score)
 
 
-def describe(chain: StructureChain) -> ChainDescription:
+def describe(chain: StructureChain, neighbours: Sequence[StructureChain] = ()) -> ChainDescription:
     ends = float(np.linalg.norm(chain.coordinates[-1] - chain.coordinates[0]))
+    lone, across = unpaired_strands(chain, neighbours)
     return ChainDescription(
         stated_helix_fraction=stated_fraction(chain, HELIX),
         stated_strand_fraction=stated_fraction(chain, STRAND),
@@ -201,7 +220,8 @@ def describe(chain: StructureChain) -> ChainDescription:
         end_to_end_distance=ends,
         helix_fraction=helix_fraction(chain.coordinates),
         unconfirmed_helices=stated_helix_disagreements(chain),
-        unpaired_strands=unpaired_strands(chain),
+        unpaired_strands=lone,
+        strands_paired_across_chains=across,
     )
 
 

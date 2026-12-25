@@ -40,8 +40,16 @@ class ImagingConfig(EngineConfig):
     exclude_border_objects: bool = Field(
         default=True, description="Objects touching the edge are cut off, so they are left out"
     )
-    split_touching_objects: bool = True
-    max_objects_per_image: int = Field(default=5000, ge=1, le=200_000)
+    split_touching_objects: bool = Field(
+        default=True, description="Part objects that touch, instead of measuring them as one"
+    )
+    max_objects_per_image: int = Field(
+        default=5000,
+        ge=1,
+        le=200_000,
+        description="Objects measured per image, largest first; an image with more is reported "
+        "as having hit the limit",
+    )
     pixel_size_um: float | None = Field(
         default=None,
         gt=0,
@@ -105,6 +113,16 @@ class ImagingConfig(EngineConfig):
             "to measure the images as the detector wrote them."
         ),
     )
+    estimate_flat_field: bool = Field(
+        default=False,
+        description=(
+            "Where the dataset carries no flat field, read one off the images themselves: the "
+            "per-block median over the set, which is the lighting wherever the objects are "
+            "sparse and move about. It cannot tell the lighting from a background of its own, "
+            "and it is refused where the objects crowd the frame or sit in the same place, "
+            "because correcting by a field made of their shadow is worse than not correcting."
+        ),
+    )
     bleed_matrix: list[list[float]] = Field(
         default_factory=list,
         max_length=_MAX_CHANNELS,
@@ -119,8 +137,12 @@ class ImagingConfig(EngineConfig):
     group_column: str | None = Field(
         default=None, description="Metadata column holding the two groups to compare"
     )
-    first_group: str | None = None
-    second_group: str | None = None
+    first_group: str | None = Field(
+        default=None, description="Value in that column naming the first group"
+    )
+    second_group: str | None = Field(
+        default=None, description="Value naming the group it is compared with"
+    )
 
     @model_validator(mode="after")
     def _check_groups(self) -> Self:
@@ -237,6 +259,19 @@ class MeasureComparison(BaseModel):
     q_value: float
 
 
+class GrowthOverFrames(BaseModel):
+    """Whether the objects changed size over the frames, one rate per track."""
+
+    tracks: int = Field(description="Tracks long enough to fit a rate to")
+    median_area_per_frame_px: float
+    mean_area_per_frame_px: float
+    statistic: float = Field(description="One-sample t over the tracks' own rates")
+    p_value: float
+    median_area_per_frame_um2: float | None = Field(
+        default=None, description="The same rate in micrometres, where the pixel size is known"
+    )
+
+
 class ObjectTrack(BaseModel):
     image: str
     identifier: int
@@ -249,11 +284,29 @@ class ObjectTrack(BaseModel):
         description="Displacement over path length: 1 is a straight line, 0 a walk that returns"
     )
     mean_area_px: float
+    area_per_frame_px: float | None = Field(
+        default=None,
+        description=(
+            "Least-squares change in the object's area per frame, in pixels. None where the "
+            "track was seen in too few frames for a line to mean anything."
+        ),
+    )
     mean_step_um: float | None = Field(
         default=None, description="Mean step in micrometres, where the pixel size is known"
     )
     rows: list[float] = Field(description="Centre row in each frame it was seen in")
     columns: list[float] = Field(description="Centre column in each frame it was seen in")
+    areas: list[float] = Field(
+        default_factory=list,
+        description=(
+            "Area in pixels in each frame it was seen in, so a rate can be read as a line "
+            "rather than taken on trust"
+        ),
+    )
+    seen_in: list[int] = Field(
+        default_factory=list,
+        description="The frames it was seen in, which skip any it spent inside another object",
+    )
     parent: int | None = Field(
         default=None,
         description=(
@@ -266,6 +319,13 @@ class ObjectTrack(BaseModel):
         description=(
             "The track in the same image this one ran into, where two objects became one and "
             "the areas agree. Only set where divisions were followed."
+        ),
+    )
+    paused_frames: int = Field(
+        default=0,
+        description=(
+            "Frames this track spent inside another object before coming out of it again at "
+            "the area it went in with. Its steps across that gap cover several frames."
         ),
     )
 
@@ -306,11 +366,37 @@ class ImagingResult(BaseModel):
     joins_seen: int = Field(
         default=0, description="Tracks that ended by running into another object"
     )
+    came_back_seen: int = Field(
+        default=0,
+        description=(
+            "Tracks that ran into another object and came out of it again at the area they "
+            "went in with, which is two objects touching rather than one dividing"
+        ),
+    )
     maximum_step_px: float | None = Field(
         default=None, description="The step a link was allowed, where tracking ran"
     )
+    frames_channel: int | None = Field(
+        default=None,
+        description=(
+            "Where the file interleaves channels and moments, the channel whose moments were "
+            "followed. The other channels hold the same moments in another stain, so following "
+            "them too would follow every object more than once."
+        ),
+    )
     tracks: list[ObjectTrack] = Field(
         default_factory=list, description="The longest tracks, longest first"
+    )
+    excluded_border_objects: bool = Field(
+        default=False,
+        description="Whether objects touching the edge of a frame were left out of the run",
+    )
+    growth: GrowthOverFrames | None = Field(
+        default=None,
+        description=(
+            "Whether the objects grew or shrank over the frames, taking each track as one "
+            "observation. Only where objects were followed and enough tracks were long enough."
+        ),
     )
     images: list[ImageReport]
     objects: list[ObjectMeasurement]
@@ -322,6 +408,20 @@ class ImagingResult(BaseModel):
     )
     dark_field: str | None = Field(
         default=None, description="The dark field subtracted before that division"
+    )
+    estimated_field: bool = Field(
+        default=False,
+        description=(
+            "True where the field was read off the images themselves instead of photographed. "
+            "It holds the lighting and whatever else held still across the set."
+        ),
+    )
+    field_crowding: float | None = Field(
+        default=None,
+        description=(
+            "Share of the field's blocks that were bright in more than half the images, where a "
+            "field was estimated. Above 0.02 the estimate is the objects' shadow and is refused."
+        ),
     )
     illumination_unevenness: list[float] = Field(
         default_factory=list,

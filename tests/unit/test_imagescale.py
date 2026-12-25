@@ -156,3 +156,102 @@ def test_a_resolution_of_zero_is_not_divided_by(tmp_path: Path) -> None:
     tifffile.imwrite(path, PIXELS, resolution=(0.0, 0.0), resolutionunit="CENTIMETER")
     read = file_pixel_size(path)
     assert read.pixel_size_um is None
+
+
+def _czi(
+    tmp_path: Path,
+    *,
+    xml: str | None = None,
+    metres: float = 6.5e-8,
+    name: bytes = b"ZISRAWMETADATA",
+    position: int | None = None,
+    stated_size: int | None = None,
+) -> Path:
+    """A CZI holding only what a scale is read from: the file segment, then the metadata segment.
+
+    Written to the published layout, byte for byte, so the reader is tested against the format
+    rather than against a parser that would make the same assumptions it does.
+    """
+    if xml is None:
+        xml = (
+            "<ImageDocument><Metadata><Scaling><Items>"
+            f'<Distance Id="X"><Value>{metres}</Value></Distance>'
+            f'<Distance Id="Y"><Value>{metres}</Value></Distance>'
+            "</Items></Scaling></Metadata></ImageDocument>"
+        )
+    body = xml.encode("utf-8")
+    file_segment = bytearray(32 + 512)
+    file_segment[0:16] = b"ZISRAWFILE".ljust(16, b"\0")
+    file_segment[16:24] = (512).to_bytes(8, "little")
+    file_segment[24:32] = (512).to_bytes(8, "little")
+    at = len(file_segment) if position is None else position
+    file_segment[92:100] = at.to_bytes(8, "little", signed=True)
+
+    metadata = bytearray(32 + 256 + len(body))
+    metadata[0:16] = name.ljust(16, b"\0")
+    metadata[16:24] = (256 + len(body)).to_bytes(8, "little")
+    metadata[24:32] = (256 + len(body)).to_bytes(8, "little")
+    size = len(body) if stated_size is None else stated_size
+    metadata[32:36] = size.to_bytes(4, "little", signed=True)
+    metadata[32 + 256 :] = body
+
+    path = tmp_path / "stack.czi"
+    path.write_bytes(bytes(file_segment) + bytes(metadata))
+    return path
+
+
+def test_a_czi_states_its_pixel_size_in_metres(tmp_path: Path) -> None:
+    read = file_pixel_size(_czi(tmp_path, metres=6.5e-8))
+    assert read.pixel_size_um == pytest.approx(0.065)
+    assert read.source == "CZI metadata"
+    assert read.warnings == []
+
+
+def test_a_czi_pixel_no_microscope_would_write_is_refused(tmp_path: Path) -> None:
+    # A metre a pixel: a writer that put its value in the wrong unit, which would otherwise
+    # multiply every measurement by a million.
+    read = file_pixel_size(_czi(tmp_path, metres=1.0))
+    assert read.pixel_size_um is None
+    assert read.warnings[0][0] == "unreadable_scale"
+    assert "outside what a microscope writes" in read.warnings[0][1]
+
+
+def test_a_czi_that_states_no_scale_is_not_an_error(tmp_path: Path) -> None:
+    read = file_pixel_size(_czi(tmp_path, xml="<ImageDocument><Metadata /></ImageDocument>"))
+    assert read.pixel_size_um is None
+    assert read.warnings == []
+
+
+def test_a_czi_whose_metadata_is_not_where_it_says_is_refused(tmp_path: Path) -> None:
+    read = file_pixel_size(_czi(tmp_path, name=b"ZISRAWSUBBLOCK"))
+    assert read.pixel_size_um is None
+    assert "not where the file says" in read.warnings[0][1]
+
+    nowhere = file_pixel_size(_czi(tmp_path, position=0))
+    assert nowhere.pixel_size_um is None
+    assert "names no metadata segment" in nowhere.warnings[0][1]
+
+    huge = file_pixel_size(_czi(tmp_path, stated_size=1 << 30))
+    assert huge.pixel_size_um is None
+    assert "cannot be read" in huge.warnings[0][1]
+
+
+def test_a_czi_with_a_value_that_is_not_a_number_is_refused(tmp_path: Path) -> None:
+    read = file_pixel_size(
+        _czi(
+            tmp_path,
+            xml=(
+                "<ImageDocument><Metadata><Scaling><Items>"
+                '<Distance Id="X"><Value>6.5e-8 m</Value></Distance>'
+                "</Items></Scaling></Metadata></ImageDocument>"
+            ),
+        )
+    )
+    assert read.pixel_size_um is None
+    assert "is not a number" in read.warnings[0][1]
+
+
+def test_broken_czi_metadata_does_not_stop_the_read(tmp_path: Path) -> None:
+    read = file_pixel_size(_czi(tmp_path, xml="<ImageDocument><Metadata>"))
+    assert read.pixel_size_um is None
+    assert "could not be parsed" in read.warnings[0][1]

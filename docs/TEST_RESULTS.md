@@ -633,3 +633,384 @@ sequence report, alongside the compound independent-set report found earlier the
 test asserts the numbers the document describes rather than its headings, so a renamed field fails
 it. The model card needs the run's own config, which names the two classes; a card rendered without
 them raises, which is what a real run never does.
+
+## 2026-12-24 — 1,422 tests, survival included
+
+`uv run pytest -q -p no:randomly` against the database: **1,422 passed in 1,148 s (19 minutes)**,
+nothing deselected, with the survival suite's 87 in it. The two new pieces of the round are the
+censoring term of the subdistribution variance (four tests, decision 217) and the imaging
+engine's memory, which is now measured in bytes rather than in live objects. Ruff, `ruff format
+--check` over 267 files, mypy over 230 and bandit are clean.
+
+## 2026-12-24 — 1,426 tests after the censoring model
+
+Run in two halves on the same tree: `tests/scientific/test_survival.py` with `tests/unit` gave 787
+passed in 594 s, and everything else 639 passed in 287 s, so 1,426 in all — the four new ones are
+the censoring model behind the subdistribution weights (decision 218), including the engine warning
+that names the covariates the censoring depends on. Ruff, format, mypy over 230 files clean.
+
+## 2026-12-24 — 1,433 tests after the touching pairs
+
+Run in pieces on the same tree: imaging, tiled imaging, unit and integration together gave 972
+passed in 118 s, the rest of the scientific suite 462 in 240 s, and the survival suite's 95 were
+green earlier in the day and unchanged since. The three new ones plant a pair of objects that touch
+and part (decision 219) and check both what the tracker does with them and what the run says.
+
+## 2026-12-24 — Crossover with a carry-over term
+
+`uv run pytest -q`: **1,435 passed in 948 s** (whole suite, against the database). `ruff check .` and
+`ruff format --check .` clean over 267 files, `mypy nexus apps tests` clean over 230, bandit no
+issues. Six new microbiome tests, the last of them running the engine end to end on a generated
+crossover both with and without the periods named.
+
+## 2026-12-24 — The censoring model's own check
+
+791 survival and unit tests in 642 s, 648 others in 310 s, **1,439 in all**, split in two so each
+run fits a foreground timeout. `ruff check`, `ruff format --check` (267 files), `mypy` (230 files)
+and bandit clean. Four new survival tests: the check's behaviour on censoring that holds still
+against censoring that reverses, nobody censored, and the run reporting and warning about it.
+
+## 2026-12-24 — A flat field read off the images
+
+961 imaging, unit and integration tests in 128 s, 485 others in 834 s, **1,446 in all**.
+`ruff check`, `ruff format --check` (267 files), `mypy` (230 files) and bandit clean. Seven new
+imaging tests, among them the measurement that the estimate still holds one image at a time
+(21 MB peak on 20 images of 512 squared, where the planes alone would be 42 MB) and the one that
+pins the honest cost: with the lighting already even, dividing by the estimate makes a correct
+measurement worse.
+
+## 2026-12-24 — Objects followed through their own size
+
+985 imaging, tiled, unit and integration tests in 134 s, 467 others in 840 s, **1,452 in all**.
+`ruff check`, `ruff format --check` (267 files), `mypy` (230 files) and bandit clean. Six new
+imaging tests, including the planted growth rate both ways, the null, and a track whose frames
+have a gap in them.
+
+## 2026-12-24 — The growth figure
+
+969 unit, integration and imaging tests in 141 s, 485 others in 828 s, **1,454 in all**.
+`ruff check`, `ruff format --check` (267 files), `mypy` (230 files) and bandit clean. Three new
+figure tests, one of which renders the figure rather than only inspecting the specification.
+
+## 2026-12-24 — The one-pass interval with a censoring model
+
+974 survival, unit and integration tests in 820 s, 481 others in 271 s, **1,455 in all**.
+`ruff check`, `ruff format --check` (267 files), `mypy` (230 files) and bandit clean. The test that
+pinned the refusal now pins the pair being allowed, and a new one prices the same fit both ways and
+checks the widths land within a quarter of each other.
+
+## 2026-12-24 — Two periods of carry-over
+
+1,359 tests in 382 s with the survival module left out (nothing in this change touches it; its 101
+tests passed unchanged in the run before), **1,460 in all**. `ruff check`, `ruff format --check`
+(267 files), `mypy` (230 files) and bandit clean. Four new microbiome tests: the planted
+two-period carry-over, the precision it costs where nothing lingers, the refusals, and a run end
+to end.
+
+## 2026-12-24 — A term per pair, measured and not kept
+
+835 microbiome and unit tests in 29 s; the change is a limitation's wording and the decision
+record, so nothing else was re-run. `ruff check`, `ruff format --check` and `mypy` clean.
+
+## 2026-12-24 — A covariate held still in the spread test
+
+1,466 tests pass: 842 microbiome and unit in 30 s, 624 others in 1,073 s. Seven of them are new,
+three measuring the test itself over twenty generated cohorts and four running the engine end to
+end. `ruff check`, `ruff format --check` (267 files) and `mypy` (132 files) clean.
+
+## 2026-12-24 — A picture for the spread
+
+1,473 tests pass: 845 unit and microbiome in 31 s, 524 other scientific suites in 374 s, and the
+3 survival figure tests in 7 s. The survival suite's other 97 tests were not re-run: nothing they
+cover changed, and the figure layer is what this touched. `ruff`, `ruff format --check`, `mypy`
+and `bandit` clean.
+
+## 2026-12-24 — A CZI read for its scale
+
+706 unit tests in 9 s, nine of them new: six on the reader itself and three on the sidecar through
+`load_images`. The three imaging suites were re-run too, 123 tests in
+81 s, because the manifest and the image loader both changed; the rest were not, nothing they
+cover having been touched. `ruff`, `ruff format --check` and `mypy` clean.
+
+## 2026-12-24 — A strand's partner next door
+
+760 tests pass: the structure and protein suites with the unit suite, in 19 s. Three are new. One
+existing test called `_in_register` with the old signature and was updated. The other scientific
+suites were not re-run; nothing they cover changed.
+
+## 2026-12-24 — The break bound on five more nulls
+
+The measurement was 18,000 null cohorts over about 75 minutes, run as one background process.
+What is pinned as a test is the formula read at the statistic each null's simulated tail sits at,
+which is a pure function and costs nothing: 15 pairs plus the tie contrast, passing in 0.3 s. The
+survival suite's other tests were not re-run; only a config description and this test changed.
+
+## 2026-12-24 — The whole suite over the day's work
+
+**1,482 tests pass in 995 s**, run in one go over everything today added: the covariate held still
+in the spread test and its figure, the two-period carry-over, the CZI scale reader and its
+sidecar role, the cross-chain strand pairing, and the break bound's five new nulls. `ruff check`,
+`ruff format --check` and `mypy` clean beforehand.
+
+## 2026-12-24 — Coverage, for the fifth audit pass
+
+The whole suite under coverage: 1,482 tests in 1,497 s, **94% of 17,797 statements and 4,896
+branches**, against 89% at the fourth pass. Nothing under `nexus/` is below 85%. `pip-audit`
+reports pillow's CVE-2026-137940 and nothing else, still with no fixed release.
+
+## 2026-12-24 — The survival engine's refusals
+
+The fifth audit pass named `nexus/engines/survival/engine.py` as the lowest-covered module under
+`nexus/` at 84%, and what was uncovered was almost all refusals: a covariate column that is not
+there, a numeric covariate that is not numeric, a grouping with one level or one per sample, a
+group column naming one value or eight, a group asked for that no sample has, and a changing
+covariate that is not a number. Five tests, 1.5 s, cover ten of those paths and take the module
+to **88%** (812 tests in 817 s). One branch is left uncovered on purpose and said so in the file:
+the "a covariate that changes needs a subject column" refusal cannot be reached from a generated
+dataset, because the manifest always states `subject_id` and the config falls back to it.
+
+## 2026-12-24 — The terminal's own commands
+
+`apps/cli.py` was the next module down at 84%. Most of what the suite never reached is the body
+of a connector command — `fetch-chembl`, `fetch-geo`, `fetch-pdb`, `fetch-mgnify` — which cannot
+run where the suite ran: it had no access to `rest.uniprot.org`, `files.rcsb.org` or
+`www.ebi.ac.uk`. The commands that read a local file could be reached, and four tests now
+do: a `measure-bleed` control table naming a channel as a word rather than a number, a
+`measure-large-image` file stored compressed (which cannot be memory-mapped, so it is decoded
+through the file's own tiles instead), a margin too narrow for the objects in it, and
+`index-entities` against the database. 890 unit and integration tests in 167 s, **86%**.
+
+**The last of those found a real fault**: `index-entities` built a database engine and never
+closed it, alone among the five commands that open one, so the test raised a connection warning
+before it could assert anything. Fixed in the same commit. What is left uncovered is the four
+connector bodies, three "this cannot happen" raises inside the demo, and the branch that skips
+the database search when `blastp` is missing — which is installed here, so it cannot be reached
+either.
+
+## 2026-12-24 — The worker process
+
+`apps/worker/main.py` is 42 lines and was 80% covered, reached only incidentally by the terminal's
+`worker --until-idle` test. Nothing checked the three things that decide whether the service
+survives a night: that a signal stops it after the run in hand rather than during it, that an
+`OperationalError` is logged and retried instead of ending the process, and that an empty queue is
+waited on for the stated interval rather than spun through. `tests/integration/test_worker_process.py`
+pins all three with a scripted stand-in for the Worker, in 0.5 s, and takes the module to **100%**.
+894 unit and integration tests in 182 s.
+
+The same `OperationalError` is deliberately raised rather than retried under `--until-idle`,
+because nothing is going to arrive from a terminal that has already stopped; that contrast is one
+of the four tests.
+
+## 2026-12-24 — The whole suite over the channels-and-moments work
+
+**1,499 tests passed in 1,123 s**, nothing deselected, against the development database. That is
+seventeen more than the last whole run: four for the terminal's local commands, four for the
+worker process, and five for a file that holds its channels and its moments in one stack.
+`ruff check`, `ruff format --check` and `mypy` clean beforehand.
+
+Run again after decision 234's two tests: **1,501 passed in 1,108 s**.
+
+## 2026-12-24 — Decision 235
+
+858 unit and microbiome tests in 25 s, then 795 integration and scientific tests in 1,041 s, all
+passing, with the three new figure tests among them. 1,506 in all across the two runs.
+
+## 2026-12-24 — Every option combination under the null
+
+The microbiome engine has grown enough options that a combination could inflate its calls without
+any single one doing so. Thirteen accepted combinations — the three taxon tests, a categorical
+covariate, a numeric one, both, a second factor, that factor crossed with the comparison, a
+gradient, exhaustive separation pairing and the drawn and corrected tests beside a covariate — were
+run on five cohorts of 60 samples and 120 taxa with **nothing planted** and a batch and an age
+drawn independently of the condition.
+
+**No combination called a single taxon at q below 0.05**, and none called a difference in spread.
+Twelve of the thirteen called a separation in 1 of the 5 cohorts, the same one each time, which is
+that cohort separating rather than a method finding it; with both covariates in the model that
+cohort's separation is explained away and the count is 0 of 5. The engine's separation test was
+calibrated properly on 200 null cohorts under decision 131, at 2.0 per cent.
+
+This is a sweep, not a suite test: it takes about seven minutes, which is too slow to run beside
+the others. Worth repeating whenever a new option lands.
+
+## 2026-12-24 — The survival engine's options under the null
+
+The same sweep on the survival engine. The null here is a cohort whose hidden risk still moves a
+feature but barely moves the clock (a hazard of 1.01 per unit), with the grouping given no effect at
+all, so the right answer is nothing: no feature traces survival and no group outlives the other.
+Thirteen combinations over four cohorts — the plain run, the grouped run, the assumption check off,
+a categorical covariate, a numeric one, both, a stated period break, and the break search in each of
+its three forms.
+
+**No combination called a feature at q below 0.05, and none called a group difference.** The priced
+break search called a change in 1 of its 4 cohorts, which is the rate decision 179 measured for it
+(1 in 30 at 5 per cent is the figure from the larger run); the split-sample and bounded searches
+called none.
+
+Worth knowing for anyone writing a cohort by hand: the survival generator writes no numeric
+metadata column, so a numeric covariate has to be added to `data.metadata` before the dataset is
+written. The three combinations that needed one were run that way and came out clean too.
+
+## 2026-12-24 — The biomarker engine's options against random labels
+
+The third sweep of the day. Eight null cohorts (60 subjects, 1,000 features, nothing informative),
+eleven combinations: each of the three models, tuning inside the folds, the batch shift removed, a
+categorical covariate in the model, a numeric one, subgroups reported, and three stacked
+combinations up to tuning and batch removal and both covariates and subgroups at once.
+
+**Mean cross-validated AUROC by combination: 0.456 to 0.505**, worst single cohort 0.220 and best
+0.730, which is the spread 60 subjects give. **No combination called a single feature at q below
+0.05.** Selecting features before splitting, or estimating the batch shift on everybody, would show
+here as a mean well above 0.5; stacking the options does not open that door.
+
+One thing that looked like a fault and is not: adding a categorical covariate to the model left the
+held-out AUROC **bit for bit identical** to the plain run across all eight cohorts. The fit does
+change — every coefficient moves and the batch column takes one of 0.17 — but AUROC only reads the
+ORDER of the held-out scores, and shifts that small never reorder fifteen samples. An identical
+score here is not evidence that a setting was ignored.
+
+## 2026-12-24 — The activity engine against a shuffled target
+
+Eight combinations (each estimator, fingerprints alone, descriptors alone, both, regression and
+classification) over six cohorts whose activity was permuted. Mean r² ran from −0.634 to −0.173 and
+the classification AUROC from 0.398 to 0.495, all of which is what a dead target should give. Two
+combinations were refused rather than run, both correctly: ten folds needs ten distinct scaffolds
+and this set has five, and `minimum_pairs` has a floor below what I passed.
+
+**Four of the eight reported a finding in one cohort of the six, and it was the same cohort every
+time** — the permutation at seed 0, where the model scored −0.006 against a featureless −0.024.
+That led to decision 236.
+
+The flag's own calibration, measured separately on sixteen further cohorts at two, three and five
+shuffles and eight at ten: it claimed a finding in **none of the 56**, and the shuffle comparison
+alone was beaten in 4 of 16 at two shuffles, 1 of 16 at three and five, and 0 of 8 at ten. So the
+shuffle comparison on its own is weak at the default of three repeats, and the comparison against a
+featureless model is what holds the line — which is exactly why that comparison needed a margin.
+
+## 2026-12-24 — Branch coverage over the whole suite
+
+`pytest tests/unit tests/integration tests/scientific --cov=nexus --cov-branch`: **1,504 tests pass
+in 1,727 s, 94 per cent of 14,994 statements and 4,244 branches**, 52 modules at complete coverage.
+What it was run for was the validator modules, where the uncovered lines are refusals nothing tries;
+those are decision 237.
+
+## 2026-12-24 — The suite after the day's two changes
+
+Run in four pieces so nothing timed out: 923 unit and integration, 363 scientific without survival,
+imaging and structures, 139 imaging and structures, 106 survival. **1,531 passing**, which is the
+1,504 of the coverage run plus the 27 refusals. `uv run nexus demo` runs end to end: 11 reports,
+every engine but literature, which needs PubMed.
+
+## 2026-12-24 — Every figure compiled and every legend checked
+
+All **40 figures** the demo's eleven runs produce were compiled to Vega with warnings captured:
+**none of them complained**, which is the check that caught decision 176's dropped alignment.
+
+Then each colour scale's written-out domain was compared with the values actually in the figure's
+data: **five figures offered a legend entry nothing in the picture used**, which is decision 238.
+After the fix the same sweep reports none.
+
+## 2026-12-24 — The API's doors
+
+39 route and method pairs, taken from the app's own OpenAPI document: **every one answers 401 with
+no key**, before the path is resolved and before the body is validated. 15 ways into a run and its
+note, tried with a writer key holding no grant to that project: **every one answers 403**. Nothing
+was found open; the two bounded-listing shapes that differ are pinned in the test.
+
+## 2026-12-24 — Everything, after the day's work
+
+927 unit and integration, 503 scientific without survival, 106 survival: **1,536 passing.**
+`uv run nexus demo` runs end to end and draws **41 figures**, one more than this morning because
+every discovery run now carries the design.
+
+**Figure pass, 2026-12-24.** Every figure of every finished demo run rendered at scale 2 and read
+by eye. Two faults found and fixed (decision 241): invisible leaves in `cluster_tree`, a legend
+drawn at the band's opacity in `survival_curves`. Afterwards: 80 figure tests, 929 unit and
+integration tests, ruff and mypy clean.
+
+**2026-12-25, after the figure pass.** 936 unit and integration tests in 79 s; 503 scientific
+without survival in 303 s; 106 survival in 722 s. `uv run nexus demo` runs end to end and draws
+41 figures, every one of which compiles with no Vega-Lite complaint. Ruff and mypy (233 files)
+clean. Twenty figure faults found and fixed by rendering every figure and looking at it
+(decisions 241 to 251).
+
+**2026-12-25, after the report pass.** 938 unit and integration tests in 76 s. Ruff, ruff format
+(270 files) and mypy (233 files) clean. 503 scientific tests in 394 s and 106 survival in 779 s.
+`uv run nexus demo` re-run and all ten reports re-read:
+no bare colons left, the one-term model reads "Over the one term", the imaging table is sorted by
+q and says two measures of eight differ.
+
+**2026-12-25, after the help pass.** 942 unit and integration tests in 73 s, ruff, ruff format
+(271 files) and mypy (234 files) clean. The new parser test fails on the parser as it stood
+before the change (checked by stashing it), and `nexus synth-proteins --length-spread 20` writes
+sequences of 124 to 157 residues where it wrote 150 for all of them.
+
+**2026-12-25, after the API documentation pass.** 944 unit and integration tests in 81 s, ruff,
+ruff format (271 files) and mypy (234 files) clean. Both new sweeps fail on the API as it stood
+before the change (checked by stashing `apps/api`).
+
+**2026-12-25, after the settings pass.** 945 unit and integration tests in 84 s and 609 scientific
+tests in 947 s, all passing. Ruff, ruff format (272 files) and mypy (235 files) clean. The new
+sweep over the configuration schemas is what found the 79 missing descriptions in the first place.
+
+**2026-12-25, imaging and literature null sweeps.** Imaging: 48 option combinations x 6 null
+cohorts x 8 measures = 2,304 comparisons, 20 called at q<0.05 (0.9%), worst combination 2. All 20
+came from one cohort. Literature rising terms before the fix: median 17 of 20 at 60 records, 11 at
+120, 7.5 at 300, 1.5 at 800. After: 0 at every size bar one cohort of 96. Planted rise of 80
+points still called 8/8 at 60, 120 and 300 records; a 40-point rise 3/8 at 60 and 8/8 above it.
+The new calibration test fails on the engine as it stood (checked by stashing).
+
+**2026-12-25, structure null sweep.** 48 combinations of pairing, min_tm_score, max_rmsd,
+min_coverage and circular permutation search, over 5 cohorts of 4 unrelated generated folds. At
+the defaults: nothing called. At max_rmsd 6 with sequence pairing: 2 of 12 reported pairs. With
+structural pairing: called in all 24 combinations. Unrelated-pair TM-score by chain length
+(6 cohorts each): 48 residues 0.327 median, 84 residues 0.357, 120 residues 0.375, 168 residues
+0.433; 11 to 17 per cent at or above 0.5 at every length. The new warning test fails on the engine
+as it stood.
+
+**2026-12-25, substitution consistency.** 840 substitutions over 12 cohorts with the activity
+shuffled across compounds: 62 called consistent (7%), 51 with every pair moving one way, 18
+called consistent while holding a pair against the mean, 7 agreeing in direction without being
+called. 945 unit and integration tests and 34 activity tests pass; the new test of the two
+questions fails on the engine as it stood.
+
+**2026-12-25, after the boolean descriptions.** 946 unit and integration tests in 69 s and 613
+scientific tests in 973 s, all passing. Ruff, ruff format (272 files) and mypy (235 files) clean.
+The schema sweep now asks for a description on every configuration field and every boolean in any
+schema the package defines.
+
+**2026-12-25, sixth audit pass.** 1,559 tests under coverage in 25 minutes, 94% branch coverage
+over 18,009 statements and 4,964 branches. 947 unit and integration tests in 84 s. Bandit clean
+over 40,497 lines. All 386 succeeded runs in the development database draw their figures, 1,289 in
+total, where seven raised KeyError before decision 260.
+
+### Circular permutations with a linker (2026-12-25)
+
+Ten seeds at each of linker 0, 3, 6 and 12, one family, one parent and one permutant, structural
+pairing with the permutation search on. Found: 10 of 10 at every linker length. Signed miss of the
+named cut against the generator's truth: -1 at every seed with no linker, +4 at every seed with a
+linker of 3, 6 or 12. A permutant with a linker of 6 is 54 residues against its parent's 48.
+
+### The contamination screen against blanks holding no kit (2026-12-25)
+
+Six null cohorts of 40 samples and 120 taxa, no affected taxa, six blanks appended by hand; nine
+combinations of `blank_share_ratio` (1.5, 2.0, 5.0) and `blank_prevalence_score` (0.05, 0.1, 0.5).
+
+Blanks drawn from the cohort's own mean composition, taxa named of 120:
+
+| ratio | score 0.05 | score 0.1 | score 0.5 |
+| --- | --- | --- | --- |
+| 1.5 | 9-16 | 11-17 | 18-45 |
+| 2.0 | 1-9 | 4-14 | 15-44 |
+| 5.0 | 0-4 | 1-11 | 15-43 |
+
+Blanks holding 200 to 1,000 reads spread evenly: 50 named at every combination but
+`blank_share_ratio=5.0` with the smaller scores, where 29 to 50 were named. 50 is the reported cap,
+which is how decision 262's first fault was found; the counts behind it run to 57 and above.
+
+### Capped lists (2026-12-25)
+
+Six series of twenty compounds, `cliff_above=0.5`: 203 cliffs found and 25 reported, 70
+substitutions summarised and 25 reported. At `cliff_above=0.2`, 436 cliffs. The report now names
+the first number in both paragraphs, which is what
+`test_a_capped_list_says_how_long_it_really_was` pins.

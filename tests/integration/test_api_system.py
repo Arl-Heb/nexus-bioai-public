@@ -61,6 +61,35 @@ def test_openapi_documents_every_route(client: TestClient) -> None:
     assert {"/api/v1/health", "/api/v1/datasets", "/api/v1/runs/{run_id}/results"} <= set(paths)
 
 
+# Walking the document rather than naming the routes, so one added later is covered.
+def test_every_query_parameter_says_what_it_does(client: TestClient) -> None:
+    paths = client.get("/api/v1/openapi.json").json()["paths"]
+    bare = [
+        f"{verb.upper()} {path} ?{parameter['name']}"
+        for path, methods in paths.items()
+        for verb, spec in methods.items()
+        for parameter in spec.get("parameters", [])
+        if parameter["in"] == "query" and not parameter.get("description")
+    ]
+    assert not bare
+
+
+def test_a_page_size_the_route_defaults_to_is_a_page_size_it_accepts(client: TestClient) -> None:
+    """A default above the stated maximum is a contract that answers 422 to its own example."""
+    paths = client.get("/api/v1/openapi.json").json()["paths"]
+    checked = 0
+    for path, methods in paths.items():
+        for verb, spec in methods.items():
+            for parameter in spec.get("parameters", []):
+                schema = parameter.get("schema", {})
+                if "default" not in schema or "maximum" not in schema:
+                    continue
+                checked += 1
+                assert schema["default"] <= schema["maximum"], f"{verb.upper()} {path}"
+                assert schema["default"] >= schema.get("minimum", 0), f"{verb.upper()} {path}"
+    assert checked > 10
+
+
 def test_compute_report(client: TestClient) -> None:
     report = client.get("/api/v1/system/compute").json()
     assert report["cpu_count"] >= 1

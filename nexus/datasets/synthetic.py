@@ -33,23 +33,39 @@ class SyntheticConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    dataset_id: str = "synthetic-expression"
-    biology_seed: int = Field(default=1, ge=0)
-    cohort_seed: int = Field(default=1, ge=0)
-    subjects: int = Field(default=120, ge=8, le=5000)
-    samples_per_subject: int = Field(default=1, ge=1, le=10)
-    features: int = Field(default=500, ge=10, le=50_000)
-    informative_features: int = Field(default=15, ge=0)
-    log2_fold_change: float = Field(default=0.6, ge=0, le=10)
-    batches: int = Field(default=2, ge=1, le=20)
+    dataset_id: str = Field(
+        default="synthetic-expression", description="Name the dataset is written under"
+    )
+    biology_seed: int = Field(
+        default=1, ge=0, description="Seed for the genes and the true effects"
+    )
+    cohort_seed: int = Field(
+        default=1, ge=0, description="Seed for the subjects drawn from that biology"
+    )
+    subjects: int = Field(default=120, ge=8, le=5000, description="People in the cohort")
+    samples_per_subject: int = Field(
+        default=1, ge=1, le=10, description="Measurements taken of each person"
+    )
+    features: int = Field(default=500, ge=10, le=50_000, description="Genes measured")
+    informative_features: int = Field(
+        default=15, ge=0, description="Genes that really do differ between the groups"
+    )
+    log2_fold_change: float = Field(
+        default=0.6, ge=0, le=10, description="How far those genes differ, in log2 units"
+    )
+    batches: int = Field(default=2, ge=1, le=20, description="Batches the samples were run in")
     batch_confounding: float = Field(
         default=0,
         ge=0,
         le=1,
         description="Share of subjects whose batch is decided by their condition",
     )
-    batch_effect_sd: float = Field(default=0.2, ge=0, le=5)
-    dispersion: float = Field(default=0.4, gt=0, le=5)
+    batch_effect_sd: float = Field(
+        default=0.2, ge=0, le=5, description="Size of each batch's own shift, in log2 units"
+    )
+    dispersion: float = Field(
+        default=0.4, gt=0, le=5, description="Spread of the counts beyond what Poisson gives"
+    )
     survival_hazard: float = Field(
         default=0,
         ge=0,

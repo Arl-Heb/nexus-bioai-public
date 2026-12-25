@@ -34,12 +34,18 @@ class SyntheticMicrobiomeConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    dataset_id: str = "synthetic-microbiome"
-    biology_seed: int = Field(default=1, ge=0)
-    cohort_seed: int = Field(default=1, ge=0)
-    samples: int = Field(default=80, ge=8, le=5000)
-    taxa: int = Field(default=150, ge=10, le=20_000)
-    affected_taxa: int = Field(default=10, ge=0)
+    dataset_id: str = Field(
+        default="synthetic-microbiome", description="Name the dataset is written under"
+    )
+    biology_seed: int = Field(default=1, ge=0, description="Seed for the taxa and the true effects")
+    cohort_seed: int = Field(
+        default=1, ge=0, description="Seed for the samples drawn from that community"
+    )
+    samples: int = Field(default=80, ge=8, le=5000, description="Samples in the cohort")
+    taxa: int = Field(default=150, ge=10, le=20_000, description="Taxa in the table")
+    affected_taxa: int = Field(
+        default=10, ge=0, description="Taxa that really do differ between the groups"
+    )
     log2_fold_change: float = Field(
         default=2.0, ge=0, le=10, description="Change in the mean abundance of an affected taxon"
     )
@@ -68,6 +74,33 @@ class SyntheticMicrobiomeConfig(BaseModel):
             "Read every subject in both conditions, as a crossover or a before-and-after study "
             "does. The effect is applied to the subject's own community, so it is consistent "
             "within a subject while subjects still differ from each other."
+        ),
+    )
+    drawn_sequences: bool = Field(
+        default=False,
+        description=(
+            "Give each subject their own order of the conditions rather than one order for "
+            "everybody, which is what makes a crossover a crossover: only then can what the "
+            "period before left behind be told from the condition itself."
+        ),
+    )
+    second_carry_over: float = Field(
+        default=0.0,
+        ge=0,
+        le=1,
+        description=(
+            "What is still there two periods after the condition that caused it, as a share "
+            "of the change. 0 leaves nothing beyond the period immediately after."
+        ),
+    )
+    carry_over: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "How much of the planted change lingers into the period after the condition that "
+            "caused it, as a share of that change. Needs drawn_sequences, since with one order "
+            "for everybody a carry-over cannot be separated from the condition."
         ),
     )
     crossover_conditions: int = Field(
@@ -107,6 +140,17 @@ class SyntheticMicrobiomeConfig(BaseModel):
             "and, at a low level, in the samples too. Needs blank_samples to be visible."
         ),
     )
+    contaminated_share: float = Field(
+        default=1.0,
+        gt=0.0,
+        le=1.0,
+        description=(
+            "Share of the samples the kit contamination lands in. 1.0 is a contaminant carried "
+            "by every sample, which is what a reagent gives and what the prevalence test cannot "
+            "see; below 1.0 it lands in that fraction of samples, drawn at random, as a "
+            "sporadic contaminant from handling does. Needs contaminant_taxa."
+        ),
+    )
     one_sided: bool = Field(
         default=False,
         description=(
@@ -124,8 +168,12 @@ class SyntheticMicrobiomeConfig(BaseModel):
             "splits the subjects at the halfway mark."
         ),
     )
-    minimum_depth: int = Field(default=2000, ge=100, le=10**7)
-    maximum_depth: int = Field(default=20000, ge=100, le=10**7)
+    minimum_depth: int = Field(
+        default=2000, ge=100, le=10**7, description="Fewest reads a sample is given"
+    )
+    maximum_depth: int = Field(
+        default=20000, ge=100, le=10**7, description="Most reads a sample is given"
+    )
 
 
 # The generator's DNA concentrations, in nanograms per microlitre: the span a kit's own
@@ -173,6 +221,18 @@ def generate_microbiome(config: SyntheticMicrobiomeConfig) -> SyntheticMicrobiom
         raise ValueError("affected_taxa cannot exceed taxa")
     if config.maximum_depth < config.minimum_depth:
         raise ValueError("maximum_depth cannot be below minimum_depth")
+    if (config.drawn_sequences or config.carry_over) and not config.crossover:
+        raise ValueError("drawn_sequences and carry_over describe a crossover; set crossover")
+    if config.second_carry_over and not config.carry_over:
+        raise ValueError("second_carry_over is what is left after carry_over; set carry_over too")
+    if config.carry_over and not config.drawn_sequences:
+        raise ValueError(
+            "a carry-over needs drawn_sequences: with one order for everybody nothing separates "
+            "it from the condition that caused it"
+        )
+    if config.contaminated_share < 1.0 and not config.contaminant_taxa:
+        raise ValueError("contaminated_share says where the kit contamination lands; set "
+                         "contaminant_taxa")  # fmt: skip
     biology = np.random.default_rng([config.biology_seed, 0])
     cohort = np.random.default_rng([config.biology_seed, config.cohort_seed, 1])
 
@@ -197,7 +257,12 @@ def generate_microbiome(config: SyntheticMicrobiomeConfig) -> SyntheticMicrobiom
         conditions = config.crossover_conditions
         subject_of = np.arange(config.samples) // conditions
         subjects = int(subject_of[-1]) + 1
-        condition = np.arange(config.samples) % conditions
+        period = np.arange(config.samples) % conditions
+        if config.drawn_sequences:
+            sequences = np.stack([cohort.permutation(conditions) for _ in range(subjects)])
+        else:
+            sequences = np.tile(np.arange(conditions), (subjects, 1))
+        condition = sequences[subject_of, period]
         own = np.stack(
             [
                 cohort.dirichlet(baseline * config.concentration * config.taxa)
@@ -206,10 +271,34 @@ def generate_microbiome(config: SyntheticMicrobiomeConfig) -> SyntheticMicrobiom
         )
         changed = own * np.exp2(effects)
         changed /= changed.sum(axis=1, keepdims=True)
+        affected_condition = conditions - 1
         proportions = np.where(
-            (condition == conditions - 1)[:, None], changed[subject_of], own[subject_of]
+            (condition == affected_condition)[:, None], changed[subject_of], own[subject_of]
         )
+        if config.carry_over > 0:
+            # What the period before left behind: a share of the same change, in the period
+            # that followed the condition which caused it.
+            after = np.zeros(config.samples, dtype=bool)
+            later = np.zeros(config.samples, dtype=bool)
+            for sample in range(config.samples):
+                if period[sample] == 0:
+                    continue
+                before = sequences[subject_of[sample], period[sample] - 1]
+                after[sample] = before == affected_condition
+                if period[sample] > 1 and config.second_carry_over > 0:
+                    earlier = sequences[subject_of[sample], period[sample] - 2]
+                    later[sample] = earlier == affected_condition
+            lingering = own[subject_of] * np.exp2(effects * config.carry_over)
+            lingering /= lingering.sum(axis=1, keepdims=True)
+            proportions = np.where(after[:, None], lingering, proportions)
+            if config.second_carry_over > 0:
+                fading = own[subject_of] * np.exp2(effects * config.second_carry_over)
+                fading /= fading.sum(axis=1, keepdims=True)
+                # A period that holds both is the nearer one's: a condition cannot be two
+                # periods back and one period back at once, so these never overlap.
+                proportions = np.where(later[:, None], fading, proportions)
     else:
+        period = np.zeros(config.samples, dtype=int)
         # A subject's samples share one community and one condition, so repeated reads of a
         # subject are correlated: that is what a test with a subject column has to allow for.
         subject_of = np.arange(config.samples) // config.samples_per_subject
@@ -253,6 +342,9 @@ def generate_microbiome(config: SyntheticMicrobiomeConfig) -> SyntheticMicrobiom
             share = (_KIT_MASS / (_KIT_MASS + concentrations))[:, None]
         else:
             share = np.full((config.samples, 1), 0.05)
+        if config.contaminated_share < 1.0:
+            landed = cohort.random(config.samples) < config.contaminated_share
+            share = share * landed[:, None]
         proportions = (1.0 - share) * proportions + share * carried
         proportions /= proportions.sum(axis=1, keepdims=True)
     depths = cohort.integers(config.minimum_depth, config.maximum_depth + 1, config.samples)
@@ -271,6 +363,8 @@ def generate_microbiome(config: SyntheticMicrobiomeConfig) -> SyntheticMicrobiom
         },
         index=samples,
     )
+    if config.crossover:
+        metadata["period"] = period + 1
     if strength is not None:
         metadata["exposure"] = strength[subject_of].round(4)
     if concentrations is not None:

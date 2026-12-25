@@ -1,7 +1,7 @@
 from typing import Annotated, BinaryIO
 from uuid import UUID
 
-from fastapi import APIRouter, File, Form, UploadFile
+from fastapi import APIRouter, File, Form, Query, UploadFile
 from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
@@ -101,10 +101,14 @@ def register_version(
 def list_datasets(
     session: SessionDependency,
     principal: Reader,
-    search: str | None = None,
-    modality: Modality | None = None,
-    organism: str | None = None,
-    repository: str | None = None,
+    search: Annotated[
+        str | None, Query(description="Words to look for in the name and description")
+    ] = None,
+    modality: Annotated[Modality | None, Query(description="Kind of measurement")] = None,
+    organism: Annotated[str | None, Query(description="Organism, as the manifest names it")] = None,
+    repository: Annotated[
+        str | None, Query(description="Where the data came from, such as geo or synthetic")
+    ] = None,
     limit: Limit = 50,
     offset: Offset = 0,
 ) -> Page[DatasetSummary]:
@@ -137,7 +141,9 @@ def get_dataset(
 def list_ingestion_jobs(
     session: SessionDependency,
     principal: Reader,
-    dataset: str | None = None,
+    dataset: Annotated[
+        str | None, Query(description="Only the attempts to register this dataset id")
+    ] = None,
     limit: Limit = 50,
     offset: Offset = 0,
 ) -> Page[IngestionJobRead]:

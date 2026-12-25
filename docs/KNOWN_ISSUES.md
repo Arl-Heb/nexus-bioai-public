@@ -19,7 +19,10 @@
   rather than left to grind.
 - Covariate adjustment assumes each covariate has the same effect in both classes, and it cannot
   rescue a design where a batch contains only one class.
-- Compressed files are accepted only as gzipped compound tables and NIfTI volumes.
+- A compound file may be gzipped (`.sdf.gz`, `.csv.gz`, `.tsv.gz`), which is how PubChem ships them;
+  compression is read from the file's first two bytes, not its name, because a registered file is
+  stored under the registry's own name. NIfTI volumes may be gzipped too. No other modality accepts
+  a compressed file.
 - Only two classes can be compared.
 - A model trained with covariates meets unknown batch levels on another cohort, where the one-hot
   columns are all zero. The prediction is still defined, but the model cannot condition on a batch
@@ -70,10 +73,18 @@
 - Rarefaction discards reads and adds randomness, so alpha diversity shifts slightly with the seed.
 - Zeros in the centred log-ratio are replaced with half a read. Taxa absent from most samples are
   affected most by that choice.
-- Taxon names are whatever the table calls them. No taxonomy is checked, and only the MGnify
-  connector aggregates to a rank.
-- The microbiome engine marks genera other laboratories found in blank controls, which is not the
-  same as recognising a contaminant, and it cannot adjust for age, sex or batch.
+- Taxon names are whatever the table calls them, and no taxonomy is checked against a reference:
+  that would mean carrying a copy of SILVA or GTDB, which is gigabytes and a licence to read first.
+  A run can sum the table to a rank with `aggregate_rank`, reading the lineage a name already
+  carries (Greengenes, SILVA or MGnify style); a taxon unnamed at that rank is summed under its
+  deepest named ancestor rather than pooled into one unassigned column, which would track the
+  reference's coverage instead of the biology.
+- The microbiome engine screens for contamination three ways and removes nothing: against the
+  study's own blanks, by prevalence and by share of the reads; against the DNA concentration,
+  where the metadata carries one; and against a list of genera other laboratories have reported
+  in blanks, which is the weakest of the three because a genus is not a contaminant. Which piece
+  of evidence speaks depends on how much of the cohort the kit reached, so they are reported
+  separately rather than fused into one score.
 - `scripts/amplicon_table.py` handles one primer pair and has been checked on one study.
 - The compound engine reads one structure per row and nothing else. Standardisation (cleanup,
   fragment parent, uncharging, canonical tautomer) runs by default, but stereochemistry is taken as
@@ -88,10 +99,10 @@
   as BRENK, so a run naming both of a pair would report one list as if two agreed. On 2,000 real
   compounds the catalogues flag between 6% and 69% of them, which is why nothing is ever filtered
   on an alert.
-- Similarity clusters use single linkage by default, so a chain of neighbours can join compounds
-  that are not similar to each other; `clustering="average_linkage"` builds a tree instead and
-  reports the distance at which each cluster was joined. Sequences and structures still cluster by
-  single linkage only.
+- Compounds cluster by Butina by default, around the most connected members. `single_linkage`
+  joins any two compounds linked through a chain of neighbours, however far apart they are, and
+  `average_linkage` builds a tree and reports the distance at which each cluster was joined.
+  Sequences and structures still cluster by single linkage only.
 - The synthetic compounds are built from six cores and twelve substituents. They are valid
   structures with a known shared core, which is what the tests need, but they are small fragments
   rather than drug-like molecules, so the demonstration's property ranges look nothing like a real
@@ -99,9 +110,15 @@
 - The imaging engine reports micrometres where a scale is known: from a `pixel_size_um` column, from
   a DICOM file's `PixelSpacing`, or from an OME-XML, ImageJ or TIFF resolution tag. Without any of
   those it measures in pixels only, and images at different magnifications are not comparable.
-- PNG, TIFF, NIfTI and de-identified DICOM are read. Proprietary microscope formats are not.
+- PNG, TIFF, de-identified DICOM and NIfTI are read, and a CZI may be registered beside a gallery
+  for its pixel size alone. No proprietary format's pixels are read, and ND2 and LIF are not read
+  at all: their layouts are not published the way CZI's is, and a second guessed format is a
+  second way to carry a wrong number into a measurement.
 - A stack is flattened only as the manifest's `imaging.projection` says (maximum, mean or a named
-  plane); `single_plane` refuses a multi-page file rather than measuring its first page.
+  plane); `single_plane` refuses a multi-page file rather than measuring its first page. A file
+  holding two axes at once states which: `depths_per_channel` for channels and depths,
+  `moments_per_channel` with a `time_index` for a multi-channel time lapse. Three axes in one
+  stack are refused.
 - Otsu's threshold assumes bright objects on a darker background and one threshold per image.
   Unevenly lit images need `flatten_radius` set, and faint objects near the threshold are found or
   missed by a hair.
@@ -142,8 +159,10 @@
 - The stop word list is short and English only.
 - Nothing de-duplicates a preprint against its published version beyond reporting that the two look
   alike; counts treat them as separate records.
-- An imaging dataset is held in memory in full, so it is capped at 256 million pixels in total as
-  well as 64 million per image. Streaming is in `docs/NEXT_STEPS.md`.
+- An imaging run reads one image at a time and keeps none, so a gallery is bounded by its largest
+  image, 64 million pixels, and not by its total. The 256-million-pixel cap applies only to
+  `load_images`, which callers that compare images use. One image larger than memory is read
+  through `nexus measure-large-image`, tile by tile.
 - Counting terms over a literature corpus is Python-level work: about ten seconds for 20,000
   records and about a minute at the 100,000-record cap.
 

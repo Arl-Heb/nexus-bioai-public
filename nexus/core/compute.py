@@ -8,7 +8,7 @@ import subprocess  # nosec B404 - only runs nvidia-smi with constant arguments
 from typing import Literal
 
 import psutil
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from nexus.core.errors import GpuUnavailableError
 
@@ -30,7 +30,9 @@ class ComputeReport(BaseModel):
     memory_available_bytes: int
     gpus: list[GpuInfo]
     torch_version: str | None
-    torch_cuda_available: bool
+    torch_cuda_available: bool = Field(
+        default=False, description="PyTorch is installed and reports a usable CUDA device"
+    )
     device: Literal["cpu", "cuda"]
     notes: list[str]
 

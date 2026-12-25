@@ -37,8 +37,12 @@ class DatabaseSearchConfig(EngineConfig):
         default="blastp",
         description="blastp reports identity; phmmer is more sensitive to distant relatives",
     )
-    max_e_value: float = Field(default=1e-3, gt=0, le=10)
-    max_hits_per_query: int = Field(default=50, ge=1, le=5000)
+    max_e_value: float = Field(
+        default=1e-3, gt=0, le=10, description="Weaker matches than this are not reported"
+    )
+    max_hits_per_query: int = Field(
+        default=50, ge=1, le=5000, description="Hits kept for each sequence searched"
+    )
 
 
 class DatabaseHit(BaseModel):

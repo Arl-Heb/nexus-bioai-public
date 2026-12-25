@@ -1,8 +1,10 @@
-"""Pixel size from a TIFF: OME-XML first, then ImageJ, then the resolution tags.
+"""Pixel size from an image file: a CZI states one outright; a TIFF is read as OME-XML first,
+then ImageJ, then the resolution tags.
 
 PNG's pHYs is ignored. It's a print resolution, and the usual 72 dpi would give a silly pixel size.
 """
 
+import struct
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -44,11 +46,24 @@ _IMAGEJ_UNITS = {
 }
 
 
+# ZISRAW, the published CZI layout. A segment is a 16-byte name, then its allocated and used
+# sizes, then the data; the file's own segment holds where the metadata segment starts.
+_CZI_NAME = b"ZISRAWFILE"
+_CZI_METADATA_NAME = b"ZISRAWMETADATA"
+_SEGMENT_HEADER = 32
+_METADATA_POSITION = 92  # into the file segment: versions, two GUIDs, the part, the directory
+_METADATA_SPARE = 256  # the XML size, the attachment size, and 248 bytes kept back
+_CZI_READ_LIMIT = 8 << 20  # a scale lives in the first page of the XML; this is already generous
+# A pixel outside this is not a microscope's. Refusing beats carrying a wrong scale into microns.
+_SMALLEST_PIXEL_UM, _LARGEST_PIXEL_UM = 0.0001, 1000.0
+
+
 @dataclass
 class ScaleRead:
     pixel_size_um: float | None = None
     source: str = ""
-    """Which record it came from: 'OME-XML', 'ImageJ' or 'TIFF resolution tag'."""
+    """Which record it came from: 'CZI metadata', 'OME-XML', 'ImageJ' or 'TIFF resolution
+    tag'."""
     warnings: list[tuple[str, str]] = field(default_factory=list)
 
 
@@ -128,6 +143,69 @@ def _from_tags(page: tifffile.TiffPage, warn: Callable[[str, str], None]) -> Sca
     return ScaleRead(per_unit / resolution, "TIFF resolution tag")
 
 
+def _czi_xml(path: Path, warn: Callable[[str, str], None]) -> str | None:
+    """The metadata segment's XML, or None if this is not a CZI."""
+    with path.open("rb") as handle:
+        if handle.read(16).rstrip(b"\0") != _CZI_NAME:
+            return None
+        handle.seek(_METADATA_POSITION)
+        (position,) = struct.unpack("<q", handle.read(8))
+        if position <= 0:
+            warn("unreadable_scale", "the CZI names no metadata segment")
+            return None
+        handle.seek(position)
+        if handle.read(16).rstrip(b"\0") != _CZI_METADATA_NAME:
+            warn("unreadable_scale", "the CZI's metadata segment is not where the file says")
+            return None
+        handle.seek(position + _SEGMENT_HEADER)
+        (size,) = struct.unpack("<i", handle.read(4))
+        if size <= 0 or size > _CZI_READ_LIMIT:
+            warn("unreadable_scale", "the CZI states a metadata block that cannot be read")
+            return None
+        handle.seek(position + _SEGMENT_HEADER + _METADATA_SPARE)
+        return handle.read(size).decode("utf-8", errors="replace")
+
+
+def _from_czi(path: Path, warn: Callable[[str, str], None]) -> ScaleRead | None:
+    """Scaling/Items/Distance[@Id='X'], in metres. None means the file is not a CZI at all."""
+    xml = _czi_xml(path, warn)
+    if xml is None:
+        return None
+    read = ScaleRead()
+    try:
+        root = ElementTree.fromstring(xml)
+    except ElementTree.ParseError:
+        warn(
+            "unreadable_scale", "the CZI's metadata could not be parsed, so its scale was not read"
+        )
+        return read
+    for distance in root.iter("Distance"):
+        if distance.get("Id") != "X":
+            continue
+        stated = distance.findtext("Value")
+        try:
+            metres = float(stated) if stated is not None else None
+        except ValueError:
+            warn(
+                "unreadable_scale",
+                f"the CZI states a pixel size of {stated!r}, which is not a number",
+            )
+            return read
+        if metres is None:
+            continue
+        microns = metres * 1_000_000.0
+        if not _SMALLEST_PIXEL_UM <= microns <= _LARGEST_PIXEL_UM:
+            warn(
+                "unreadable_scale",
+                f"the CZI states a pixel {microns:g} um across, which is outside what a "
+                "microscope writes, so it was not used",
+            )
+            return read
+        read.pixel_size_um, read.source = microns, "CZI metadata"
+        return read
+    return read
+
+
 def file_pixel_size(path: Path) -> ScaleRead:
     read = ScaleRead()
 
@@ -135,6 +213,11 @@ def file_pixel_size(path: Path) -> ScaleRead:
         read.warnings.append((code, message))
 
     try:
+        vendor = _from_czi(path, warn)
+        if vendor is not None:
+            # warn() has already filled read.warnings; only the value is the vendor read's.
+            read.pixel_size_um, read.source = vendor.pixel_size_um, vendor.source
+            return read
         with tifffile.TiffFile(path) as handle:
             page = handle.pages[0]
             if not isinstance(page, tifffile.TiffPage):

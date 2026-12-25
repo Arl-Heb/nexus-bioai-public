@@ -8,8 +8,8 @@ from nexus.engines.biomarkers.schemas import Label
 
 class MicrobiomeConfig(EngineConfig):
     group_column: str = Field(description="Metadata column that splits the samples into groups")
-    first_group: Label
-    second_group: Label
+    first_group: Label = Field(description="Value in that column naming the first group")
+    second_group: Label = Field(description="Value naming the group it is compared with")
     additional_groups: list[Label] = Field(
         default_factory=list,
         max_length=8,
@@ -46,6 +46,32 @@ class MicrobiomeConfig(EngineConfig):
             "happen to be listed."
         ),
     )
+    period_column: str | None = Field(
+        default=None,
+        description=(
+            "Metadata column saying which period of their own sequence each sample is, for a "
+            "crossover where subjects took the conditions in different orders. Given, the "
+            "comparison also carries what the period before left behind: ignoring a carry-over "
+            "pulls the condition effect towards nothing, measured at a fifth of a planted "
+            "effect for a carry-over of four fifths its size. The subjects have to differ in "
+            "the order they took the conditions, and differ in more than a rotation of one "
+            "order, which leaves almost nothing to tell the two terms apart; the run says so "
+            "where that is what the periods look like."
+        ),
+    )
+    carry_over_periods: int = Field(
+        default=1,
+        ge=1,
+        le=2,
+        description=(
+            "How many periods a carry-over is held for, where period_column is given. 2 also "
+            "holds what the period before that left behind, for an effect that outlasts one "
+            "period: measured against a planted effect of 1.00 with two periods lingering, "
+            "one period reads 0.85 and two read 1.00. It needs four conditions, and it costs "
+            "precision where nothing lingers that long (spread 0.24 against 0.20 at four "
+            "conditions and ten subjects), so it is asked for rather than assumed."
+        ),
+    )
     subject_column: str | None = Field(
         default=None,
         description=(
@@ -75,7 +101,13 @@ class MicrobiomeConfig(EngineConfig):
     minimum_depth: int = Field(
         default=1000, ge=1, description="Samples read less deeply than this are left out"
     )
-    permutations: int = Field(default=999, ge=99, le=99_999)
+    permutations: int = Field(
+        default=999,
+        ge=99,
+        le=99_999,
+        description="Rearrangements behind the separation test; its smallest possible p-value is "
+        "one over this many plus one",
+    )
 
     @property
     def groups(self) -> list[str]:
@@ -100,6 +132,28 @@ class MicrobiomeConfig(EngineConfig):
                 raise ValueError(
                     "'condition_order' has to name every group of the run exactly once"
                 )
+        if self.period_column:
+            if self.design != "paired" or len(self.groups) < 3:
+                raise ValueError(
+                    "'period_column' describes a crossover, which is a paired design over "
+                    "three or more conditions"
+                )
+            if self.condition_order:
+                raise ValueError(
+                    "'condition_order' is one order for everybody and 'period_column' says "
+                    "each subject followed their own, so they describe different studies"
+                )
+            if self.carry_over_periods == 2 and len(self.groups) < 4:
+                raise ValueError(
+                    "holding a carry-over for two periods needs at least four conditions: "
+                    "with three, only each subject's last period has a condition two places "
+                    "back and the term is estimated from almost nothing"
+                )
+        elif self.carry_over_periods != 1:
+            raise ValueError(
+                "'carry_over_periods' is part of the crossover comparison, so it needs "
+                "'period_column'"
+            )
         if self.categorical_covariates or self.numeric_covariates:
             if self.additional_groups or self.design == "paired":
                 raise ValueError(
@@ -317,7 +371,9 @@ class MicrobiomeConfig(EngineConfig):
             "already holding the grouping and any covariates."
         ),
     )
-    ordination_axes: int = Field(default=3, ge=2, le=10)
+    ordination_axes: int = Field(
+        default=3, ge=2, le=10, description="Axes kept from the ordination of the distances"
+    )
     post_hoc: bool = Field(
         default=True,
         description=(
@@ -331,7 +387,11 @@ class MicrobiomeConfig(EngineConfig):
         le=1,
         description="A taxon is followed up when its one-way q-value is below this",
     )
-    seed: int = Field(default=0, ge=0)
+    seed: int = Field(
+        default=0,
+        ge=0,
+        description="Seed for the permutations and the draws; same seed, same answer",
+    )
 
 
 class SampleDiversity(BaseModel):
@@ -425,6 +485,20 @@ class SuspectedContaminant(BaseModel):
     )
 
 
+class ContaminationPoint(BaseModel):
+    """One taxon on the blank screen, flagged or not, so the two can be seen apart."""
+
+    taxon_id: str
+    sample_share: float
+    blank_share: float
+    share_ratio: float
+    prevalence_score: float
+    suspect: bool = Field(
+        description="This taxon was reported as a suspected contaminant, by whichever of the "
+        "three screens the run asked for"
+    )
+
+
 class FactorAssociation(BaseModel):
     column: str
     levels: int
@@ -479,6 +553,17 @@ class CrossedFactors(BaseModel):
     )
 
 
+class SampleSpread(BaseModel):
+    """One sample's distance to the centre it was measured against."""
+
+    sample_id: str
+    group: str
+    distance: float
+    level: str | None = Field(
+        default=None, description="The covariate level the distance was measured within, if any"
+    )
+
+
 class Dispersion(BaseModel):
     test: str
     pseudo_f: float
@@ -497,6 +582,27 @@ class Dispersion(BaseModel):
     )
     keeps_negative: bool = Field(
         default=False, description="Whether those axes were kept in the distance to the centre"
+    )
+    adjusted_for: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Categorical covariates the labels were drawn within. A covariate held by different "
+            "shares of each group moves where samples sit, which a free permutation reads as "
+            "spread: on generated cohorts with nothing planted and a covariate split 0.95 to "
+            "0.05, the free test called a difference in 9 of 40 and drawing within it in 3"
+        ),
+    )
+    samples: list[SampleSpread] = Field(
+        default_factory=list,
+        description="Each sample's own distance, so the spread can be drawn and not just quoted",
+    )
+    cell_centres: bool = Field(
+        default=False,
+        description=(
+            "Whether the distance was measured to the centre of the sample's own group and "
+            "covariate level rather than the group's. Needs at least three samples in every "
+            "such cell; with both, the same cohorts were called in 2 of 40"
+        ),
     )
 
 
@@ -600,6 +706,19 @@ class TaxonDifference(BaseModel):
     beyond_trend_p_value: float | None = Field(
         default=None,
         description="Whether the conditions differ by more than that straight line",
+    )
+    carry_over_p_value: float | None = Field(
+        default=None,
+        description=(
+            "Whether what the period before left behind accounts for anything in this taxon, "
+            "in a crossover. Present only where the run named the periods"
+        ),
+    )
+    carry_over_fraction: float | None = Field(
+        default=None,
+        description=(
+            "Share of what is left after the subjects that the preceding condition accounts for"
+        ),
     )
     p_value: float
     q_value: float
@@ -720,13 +839,34 @@ class MicrobiomeResult(BaseModel):
     concentration_suspects: list[ConcentrationSuspect] = Field(
         default_factory=list,
         description=(
-            "Taxa whose frequency falls with the DNA concentration. Reported, never removed."
+            "Taxa whose frequency falls with the DNA concentration, up to a cap. Reported, never "
+            "removed. Where the cap cut the list, `concentration_suspect_count` is larger than "
+            "its length."
         ),
     )
+    concentration_suspect_count: int = Field(
+        default=0,
+        description="Taxa the concentrations made doubtful, before the reported list was capped",
+    )
     blank_count: int = Field(default=0, description="Negative controls the run was given")
+    contamination_screen: list[ContaminationPoint] = Field(
+        default_factory=list,
+        description=(
+            "Every taxon the blanks were able to score, flagged or not, up to a cap. The flagged "
+            "ones alone say nothing about how well the screen separates them from the rest."
+        ),
+    )
     suspected_contaminants: list[SuspectedContaminant] = Field(
         default_factory=list,
-        description="Taxa the blanks make doubtful. Reported, never removed by the run.",
+        description=(
+            "Taxa the blanks make doubtful, most doubtful first, up to a cap. Reported, never "
+            "removed by the run. Where the cap cut the list, `suspected_contaminant_count` is "
+            "larger than its length."
+        ),
+    )
+    suspected_contaminant_count: int = Field(
+        default=0,
+        description="Taxa the blanks made doubtful, before the reported list was capped",
     )
     separation: GroupSeparation
     gradients: list[GradientAssociation] = Field(

@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from typing import Any, ClassVar
 
 from nexus.datasets.manifest import DatasetManifest, Modality
-from nexus.datasets.structures import MIN_CHAIN_RESIDUES, load_structures
+from nexus.datasets.structures import MIN_CHAIN_RESIDUES, StructureChain, load_structures
 from nexus.engines.base import EngineConfig, EngineInputs, EngineOutput
 from nexus.engines.ordination import MAXIMUM_POINTS, similarity_map
 from nexus.engines.reporting import (
@@ -73,7 +73,18 @@ class ProteinStructureEngine:
         chains = load_structures(inputs.manifest, inputs.files, reading)
         usable = [chain for chain in chains if len(chain) >= MIN_CHAIN_RESIDUES]
         inputs.report_stage("descriptors")
-        descriptions = [describe(chain) for chain in usable]
+        # A strand's partner is often in a sibling chain, so each chain is described with the
+        # others of its own structure beside it.
+        siblings: dict[str, list[StructureChain]] = {}
+        for chain in usable:
+            siblings.setdefault(chain.structure, []).append(chain)
+        descriptions = [
+            describe(
+                chain,
+                [other for other in siblings[chain.structure] if other.chain != chain.chain],
+            )
+            for chain in usable
+        ]
         inputs.report_stage("superposition")
         comparison = compare_all(usable, config)
         pairs, compared = comparison.pairs, comparison.compared
@@ -131,10 +142,19 @@ class ProteinStructureEngine:
             longest = max(lone_strands, key=lambda pair: pair[1].residues)
             warnings.append(
                 f"{len(lone_strands)} stated strands pair with no other strand of their own "
-                f"chain, the longest being residues {longest[1].first_residue}-"
-                f"{longest[1].last_residue} of {longest[0]}, {longest[1].residues} residues. "
-                "A strand commonly pairs with one in another chain, and only one chain is read "
-                "here, so this is a stretch to look at rather than a fault in the file."
+                f"structure, their own chain and its siblings both, the longest being residues "
+                f"{longest[1].first_residue}-{longest[1].last_residue} of {longest[0]}, "
+                f"{longest[1].residues} residues. A sheet can still be completed by a chain this "
+                "dataset does not hold, so this is a stretch to look at rather than a fault in "
+                "the file."
+            )
+        across = sum(item.strands_paired_across_chains for item in descriptions)
+        if across:
+            warnings.append(
+                f"{across} stated strands pair with a strand in another chain of their own "
+                "structure and with none of their own. That is an ordinary sheet spanning two "
+                "chains, not a fault; it is said because a chain read on its own would have "
+                "been called unpaired."
             )
         permuted = [pair for pair in pairs if pair.circular_permutation_at is not None]
         if permuted:
@@ -147,7 +167,10 @@ class ProteinStructureEngine:
                 "chain was really joined."
             )
         short = [chain.name for chain in usable if len(chain) < _SHORT_CHAIN]
-        if short and config.pairing == "structure":
+        # This used to be said only for structural pairing. The threshold it is about is the
+        # TM-score, which both pairings are judged on, and a run that raises max_rmsd reaches it
+        # from a sequence alignment too.
+        if short:
             warnings.append(
                 f"{len(short)} of {len(usable)} chains are shorter than {_SHORT_CHAIN} residues. "
                 f"The same-fold threshold of {config.min_tm_score:g} was calibrated on whole "
@@ -163,7 +186,9 @@ class ProteinStructureEngine:
             )
         groups = cluster(pairs, names)
         of_cluster = {
-            name: f"Cluster {number}" if ", " in group else "Own fold"
+            # "Fold", not "Cluster": the map's legend is titled Fold and the lone structures
+            # are already "Own fold", so two words for one thing were on the same picture.
+            name: f"Fold {number}" if ", " in group else "Own fold"
             for number, group in enumerate(groups, start=1)
             for name in group.split(", ")
         }

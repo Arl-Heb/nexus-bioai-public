@@ -4,10 +4,12 @@ The top hat in analysis.py is fine for finding objects but ruins their brightnes
 measured flat field keeps it (decision 162).
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
 import numpy as np
 from numpy.typing import NDArray
+from scipy import ndimage
 
 from nexus.core.errors import InvalidInputError
 from nexus.datasets.images import ReferenceField, SampleImage
@@ -48,6 +50,9 @@ class Illumination:
     """The gain of one channel averaged into blocks, so that the shape of the lighting can be
     drawn. A summary of the field, never a replacement for it."""
     profile_channel: int
+    estimated: bool = False
+    """True where the field was read off the images themselves rather than photographed."""
+    crowding: float = 0.0
 
 
 def unevenness(plane: NDArray[np.float64]) -> float:
@@ -136,3 +141,104 @@ def correct_illumination(
         else one(image.pixels, 0)
     )
     return replace(image, pixels=pixels, channel_pixels=channels), clipped
+
+
+# The field is estimated over block means, not pixels, so that no image has to be held whole
+# (decision 157). It is smooth to begin with, and the block version measured as well as the
+# full-resolution one wherever either can be trusted at all.
+ESTIMATE_BLOCKS = 64
+# Below this many images the median is noisy: measured 0.015 rms at 8 images against 0.005 at 16,
+# on a field spanning 1.00 to 0.60.
+LEAST_IMAGES_TO_ESTIMATE = 16
+# Share of blocks bright in more than half the images. Every cohort the estimate recovered well
+# measured 0.000 here; every one it failed on measured 0.034 or more.
+CROWDED = 0.02
+
+
+@dataclass(frozen=True)
+class FieldEstimate:
+    """A flat field read off the images themselves, where the dataset carries none."""
+
+    gains: tuple[NDArray[np.float64], ...]
+    crowding: float
+    images: int
+    blocks: int
+
+    @property
+    def usable(self) -> bool:
+        """Whether the estimate is the lighting at all. Read when the run decides, not stored,
+        so a test can move the thresholds and see the decision move with them.
+        """
+        return self.images >= LEAST_IMAGES_TO_ESTIMATE and self.crowding <= CROWDED
+
+
+def field_blocks(
+    planes: Sequence[NDArray[np.float64]], blocks: int = ESTIMATE_BLOCKS
+) -> list[NDArray[np.float64]]:
+    """One grid of block means per channel, which is all an estimate needs from an image."""
+    grids: list[NDArray[np.float64]] = []
+    for plane in planes:
+        values = np.asarray(plane, dtype=float)
+        bands = np.array_split(values, min(blocks, values.shape[0]), axis=0)
+        grids.append(
+            np.asarray(
+                [
+                    [float(cell.mean()) for cell in np.array_split(band, blocks, axis=1)]
+                    for band in bands
+                ],
+                dtype=float,
+            )
+        )
+    return grids
+
+
+def _crowding(grids: NDArray[np.float64]) -> float:
+    """Share of blocks that are bright in more than half the images.
+
+    A block like that never shows the lighting on its own, whatever the median holds there.
+    """
+    middle = float(np.percentile(grids, 50))
+    level = middle + 0.5 * (float(np.percentile(grids, 99)) - middle)
+    return float(((grids > level).mean(axis=0) > 0.5).mean())
+
+
+def estimate_field(
+    collected: Sequence[Sequence[NDArray[np.float64]]],
+    shape: tuple[int, int],
+    smoothing: float = 2.0,
+) -> FieldEstimate:
+    """The per-block median over the images, smoothed, stretched back and scaled to a mean of 1.
+
+    What this divides out is the lighting and anything else that holds still across the images, a
+    background of its own included: it cannot tell them apart. See decision 222 for what that
+    costs.
+    """
+    channels = max(len(grids) for grids in collected)
+    gains: list[NDArray[np.float64]] = []
+    crowding = 0.0
+    for channel in range(channels):
+        stacked = np.stack(
+            [np.asarray(grids[min(channel, len(grids) - 1)], dtype=float) for grids in collected]
+        )
+        crowding = max(crowding, _crowding(stacked))
+        median = np.median(stacked, axis=0)
+        smoothed = np.asarray(
+            ndimage.gaussian_filter(median, smoothing, mode="nearest"), dtype=float
+        )
+        stretched = np.asarray(
+            ndimage.zoom(
+                smoothed,
+                (shape[0] / smoothed.shape[0], shape[1] / smoothed.shape[1]),
+                order=1,
+                mode="nearest",
+            ),
+            dtype=float,
+        )
+        mean = float(stretched.mean())
+        gains.append(stretched / mean if mean > 0 else np.ones(shape, dtype=float))
+    return FieldEstimate(
+        gains=tuple(gains),
+        crowding=crowding,
+        images=len(collected),
+        blocks=ESTIMATE_BLOCKS,
+    )

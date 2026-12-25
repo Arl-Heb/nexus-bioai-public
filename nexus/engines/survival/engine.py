@@ -30,6 +30,7 @@ from nexus.engines.survival.analysis import (
     SurvivalCurve,
     TestedBreak,
     _event_residuals,
+    censoring_hazards,
     clustered_score_screen,
     cox,
     cumulative_incidence,
@@ -88,6 +89,8 @@ _RESIDUAL_POINTS = 300
 _SIGNIFICANT = 0.05
 # What the cumulative incidence calls a person who had had nothing when last seen.
 _NOTHING_YET = "still event-free"
+_LEANING_P = 0.01
+"""How sure we want to be before telling a run that one censoring curve is not enough."""
 _REPORTED_INCIDENCE = 400
 
 LIMITATIONS = (
@@ -206,6 +209,7 @@ def _curve_of(name: str, times: NDArray[np.float64], events: NDArray[np.int64]) 
         events=int(events.sum()),
         median_survival=None if np.isnan(median) else float(median),
         steps=steps,
+        step_count=len(estimate.times),
         censored=[
             CensoredMark(time=float(time), survival=estimate.at(float(time))) for time in stopped
         ],
@@ -644,6 +648,7 @@ class SurvivalEngine:
             competing_flag = ((happened != wanted_cause) & (happened != _NOTHING_YET)).astype(
                 np.int64
             )
+            leaning = _censoring_leans_on(design, times, happened, wanted_cause, names)
             subfit = fine_gray(
                 design,
                 times,
@@ -652,7 +657,13 @@ class SurvivalEngine:
                 resamples=config.subdistribution_resamples,
                 interval=config.subdistribution_interval,
                 groups=list(subjects) if repeated else None,
+                censoring_model=config.censoring_model,
             )
+            censoring_check: AssumptionCheck | None = None
+            if config.censoring_model == "cox":
+                censoring_check = _censoring_holds_still(
+                    design, times, happened, wanted_cause, names, config.assumption_transform
+                )
             subdistribution = SubdistributionEffects(
                 effects=[
                     HazardEffect(
@@ -680,6 +691,8 @@ class SurvivalEngine:
                 resamples=subfit.resamples,
                 interval=subfit.interval,
                 converged=subfit.converged,
+                censoring_model=config.censoring_model,
+                censoring_check=censoring_check,
             )
             if not subfit.converged:
                 warnings.append(
@@ -698,9 +711,48 @@ class SurvivalEngine:
                 warnings.append(
                     "The subdistribution intervals are the robust sandwich, which costs one "
                     "pass instead of a fit per resample. It covered a planted ratio as often "
-                    "as the bootstrap on generated cohorts, and it leaves out the term for "
-                    "the censoring curve being estimated; set subdistribution_interval to "
-                    "bootstrap for the slower answer this one was checked against."
+                    "as the bootstrap on generated cohorts, and it accounts for the censoring "
+                    "curve being estimated; set subdistribution_interval to bootstrap for the "
+                    "slower answer this one was checked against."
+                    if config.censoring_model == "kaplan_meier"
+                    else "The subdistribution intervals are the robust sandwich, in one pass. "
+                    "With a censoring model it leaves out the part that accounts for the "
+                    "censoring curve being estimated, which is written for one shared curve: "
+                    "over 240 generated cohorts with censoring leaning on the predictor the "
+                    "interval still covered a planted ratio 231 times, at the same width as "
+                    "the bootstrap, which refits the censoring model on every resample."
+                )
+            if config.censoring_model == "cox":
+                warnings.append(
+                    "The subdistribution weights come from a censoring model with the "
+                    "covariates in it, so each person has their own censoring curve. That is "
+                    "for a study where being censored depends on the covariates; where it does "
+                    "not, the shared curve is what the method assumes and the two agree."
+                )
+                if censoring_check is not None:
+                    drifted = [
+                        term.name for term in censoring_check.terms if term.p_value < _SIGNIFICANT
+                    ]
+                    if drifted:
+                        warnings.append(
+                            "The censoring model's own hazard ratio did not hold still over the "
+                            "follow-up for "
+                            + ", ".join(repr(name) for name in drifted)
+                            + ". One coefficient per covariate is what the model gives each "
+                            "person their curve from, so the weights rest on a ratio that moved, "
+                            "and the subdistribution estimate stays off even with the model in. "
+                            "Splitting the follow-up, or a censoring model that is right for "
+                            "this study, is what that asks for."
+                        )
+            elif leaning:
+                warnings.append(
+                    "Being censored depends on "
+                    + ", ".join(repr(name) for name in leaning)
+                    + " in this cohort "
+                    f"(p below {_LEANING_P:g} in a model of the censoring), and the "
+                    "subdistribution weights read one censoring curve for everyone, which "
+                    "bends the estimate when that happens. Set censoring_model to cox to give "
+                    "each person their own."
                 )
 
         time_varying: TimeVaryingEffects | None = None
@@ -1114,7 +1166,9 @@ class SurvivalEngine:
             *_feature_lines(parsed),
             "## Warnings",
             "",
-            *(bullets(parsed.warnings) if parsed.warnings else ["None.", ""]),
+            # bullets() writes its own "- None" for an empty list; the sentence this used
+            # instead was the one report in eight that did not match the rest.
+            *bullets(parsed.warnings),
             "## Limitations",
             "",
             *bullets(parsed.limitations),
@@ -1285,6 +1339,29 @@ def _subdistribution_lines(parsed: SurvivalResult) -> list[str]:
         "",
         *_effect_table(fitted.effects, with_q=False),
         "",
+        *_censoring_model_lines(fitted),
+    ]
+
+
+def _censoring_model_lines(fitted: SubdistributionEffects) -> list[str]:
+    """What the weights were read from, and whether the model behind them held."""
+    if fitted.censoring_model != "cox":
+        return []
+    check = fitted.censoring_check
+    held = check is not None and all(term.p_value >= _SIGNIFICANT for term in check.terms)
+    return [
+        "The weights come from a censoring model with the covariates in it, so each person has "
+        "their own censoring curve rather than the cohort's."
+        + (
+            " Its own hazard ratios held still over the follow-up, which is what the model assumes."
+            if held
+            else " Its own hazard ratios did not hold still over the follow-up, so the weights "
+            "rest on a censoring ratio that describes no part of it; the warnings name the "
+            "covariates."
+            if check is not None
+            else ""
+        ),
+        "",
     ]
 
 
@@ -1315,6 +1392,11 @@ def _time_varying_lines(parsed: SurvivalResult) -> list[str]:
     ]
 
 
+# "Over all 1 terms together" was what a one-term model said.
+def _over(degrees: int) -> str:
+    return "Over the one term" if degrees == 1 else f"Over all {degrees} terms together"
+
+
 def _assumption_lines(parsed: SurvivalResult) -> list[str]:
     if parsed.assumption is None or not parsed.assumption.terms:
         return []
@@ -1335,7 +1417,7 @@ def _assumption_lines(parsed: SurvivalResult) -> list[str]:
         f"{check.method[0].upper()}{check.method[1:]}, with time entering as "
         f"{check.transform}, over {check.events} events. "
         f"A proportional hazards model says one ratio describes the whole follow-up; this is "
-        f"the check of that. Over all {check.degrees} terms together: chi-squared "
+        f"the check of that. {_over(check.degrees)}: chi-squared "
         f"{number(check.global_statistic, 2)}, p = {number(check.global_p_value)}. {verdict}",
         "",
         *table(
@@ -1470,3 +1552,74 @@ def _feature_lines(parsed: SurvivalResult) -> list[str]:
         *_effect_table(parsed.features, with_q=True),
         "",
     ]
+
+
+def _censoring_holds_still(
+    design: NDArray[np.float64],
+    times: NDArray[np.float64],
+    happened: NDArray[np.str_],
+    wanted_cause: str,
+    names: Sequence[str],
+    transform: str,
+) -> AssumptionCheck | None:
+    """Whether the censoring model the weights came from holds over the follow-up."""
+    examined = censoring_hazards(
+        design,
+        times,
+        (happened == wanted_cause).astype(np.int64),
+        ((happened != wanted_cause) & (happened != _NOTHING_YET)).astype(np.int64),
+        list(names),
+        transform=transform,
+    )
+    if examined is None:
+        return None
+    return AssumptionCheck(
+        transform=examined.transform,
+        events=examined.events,
+        terms=[
+            AssumptionTerm(
+                name=name,
+                correlation=float(examined.correlation[index]),
+                statistic=float(examined.statistic[index]),
+                p_value=float(examined.p_value[index]),
+            )
+            for index, name in enumerate(examined.names)
+            if np.isfinite(examined.statistic[index])
+        ],
+        global_statistic=float(examined.global_statistic),
+        global_p_value=float(examined.global_p_value),
+        degrees=examined.degrees,
+    )
+
+
+def _censoring_leans_on(
+    design: NDArray[np.float64],
+    times: NDArray[np.float64],
+    happened: NDArray[np.str_],
+    wanted_cause: str,
+    names: Sequence[str],
+) -> list[str]:
+    """Which covariates the censoring itself depends on, if any.
+
+    The subdistribution weights rest on one censoring curve for the whole cohort. A Cox model of
+    being censored is the cheapest way to see whether that holds, and it is the same model the
+    run can then be asked to weight by.
+    """
+    lost = (happened == _NOTHING_YET).astype(np.int64)
+    if int(lost.sum()) < 10 or design.shape[0] != len(times):
+        return []
+    try:
+        fitted = cox(design, times, lost)
+    except (ValueError, np.linalg.LinAlgError):
+        return []
+    if not fitted.converged or fitted.separated:
+        return []
+    found: list[str] = []
+    for index, name in enumerate(names):
+        error = float(fitted.standard_errors[index])
+        if error <= 0:
+            continue
+        p_value = float(2.0 * stats.norm.sf(abs(float(fitted.coefficients[index]) / error)))
+        if p_value < _LEANING_P:
+            found.append(str(name))
+    return found

@@ -26,16 +26,27 @@ _RESIDUES = np.array(list("ACDEFGHIKLMNPQRSTVWY"))
 class SyntheticProteinConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    dataset_id: str = "synthetic-proteins"
+    dataset_id: str = Field(
+        default="synthetic-proteins", description="Name the dataset is written under"
+    )
     seed: int = Field(default=1, ge=0, description="Fixes the ancestor of every family")
     cohort_seed: int = Field(
         default=1,
         ge=0,
         description="Fixes the members. Two cohorts of one seed are relatives, not copies.",
     )
-    families: int = Field(default=5, ge=1, le=500)
-    members: int = Field(default=4, ge=1, le=100)
-    length: int = Field(default=150, ge=20, le=5000)
+    families: int = Field(default=5, ge=1, le=500, description="Families to generate")
+    members: int = Field(default=4, ge=1, le=100, description="Sequences per family")
+    length: int = Field(default=150, ge=20, le=5000, description="Residues in a family's ancestor")
+    length_spread: int = Field(
+        default=0,
+        ge=0,
+        le=2000,
+        description=(
+            "Standard deviation of each member's length around the family's. Real families "
+            "differ by insertions and deletions; 0 makes every sequence the same length."
+        ),
+    )
     substitution_rate: float = Field(
         default=0.25, ge=0, le=1, description="Share of positions redrawn in each member"
     )
@@ -69,6 +80,15 @@ def generate_proteins(config: SyntheticProteinConfig) -> SyntheticProteins:
         for member in range(config.members):
             changed = generator.random(config.length) < config.substitution_rate
             residues = np.where(changed, generator.choice(_RESIDUES, config.length), ancestor)
+            if config.length_spread:
+                # Trimmed at one end or extended with new residues at the other. Only drawn
+                # when a spread is asked for, so a cohort generated without one is unchanged.
+                wanted = max(20, config.length + round(generator.normal(0, config.length_spread)))
+                if wanted < config.length:
+                    residues = residues[:wanted]
+                elif wanted > config.length:
+                    extra = generator.choice(_RESIDUES, wanted - config.length)
+                    residues = np.concatenate([residues, extra])
             name = f"SYNP{family:03d}-{config.cohort_seed:02d}{member:03d}"
             truth[name] = family
             records.append(f">{name} synthetic protein\n{''.join(residues)}\n")

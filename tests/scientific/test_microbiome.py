@@ -22,10 +22,15 @@ from nexus.datasets.synthetic_microbiome import (
 )
 from nexus.engines.base import EngineInputs
 from nexus.engines.microbiome.analysis import (
+    _dummies,
+    _preceding,
+    _two_back,
     bias_corrected_one_way,
     bray_curtis,
+    carry_over_confounding,
     centred_log_ratio,
     composition,
+    crossover,
     dispersion,
     evenness,
     monte_carlo_clr,
@@ -43,6 +48,7 @@ from nexus.engines.microbiome.analysis import (
     sampling_fractions,
     shannon,
     simpson,
+    stratum_imbalance,
     welch,
 )
 from nexus.engines.microbiome.contaminants import is_reported_contaminant
@@ -728,7 +734,7 @@ def test_the_dispersion_statistic_follows_its_definition() -> None:
     )
     distances = squareform(pdist(points))
     groups = np.asarray([0] * 12 + [1] * 12, dtype=np.int64)
-    statistic, p_value, means, negative = dispersion(distances, groups, 199, 0)
+    statistic, p_value, means, negative, _ = dispersion(distances, groups, 199, 0)
     # Euclidean distances lay out in real space, so no axis carries a negative eigenvalue.
     assert negative == 0.0
     assert p_value > 0.05
@@ -737,7 +743,7 @@ def test_the_dispersion_statistic_follows_its_definition() -> None:
     wider = np.concatenate(
         [generator.normal(0.0, 0.01, (12, 3)), generator.normal(5.0, 0.1, (12, 3))]
     )
-    spread_statistic, spread_p, spread_means, _ = dispersion(
+    spread_statistic, spread_p, spread_means, *_ = dispersion(
         squareform(pdist(wider)), groups, 199, 0
     )
     assert spread_p < 0.05
@@ -830,7 +836,9 @@ def _visits(conditions: int, **changes: object) -> SyntheticMicrobiome:
     return generate_microbiome(SyntheticMicrobiomeConfig(**(settings | changes)))
 
 
-def _visit_run(data: SyntheticMicrobiome, directory: Path, conditions: int) -> MicrobiomeResult:
+def _visit_run(
+    data: SyntheticMicrobiome, directory: Path, conditions: int, **changes: object
+) -> MicrobiomeResult:
     names = [f"visit{index + 1}" for index in range(conditions)]
     return run(
         data,
@@ -841,7 +849,130 @@ def _visit_run(data: SyntheticMicrobiome, directory: Path, conditions: int) -> M
         first_group=names[0],
         second_group=names[-1],
         additional_groups=names[1:-1],
+        **changes,
     )
+
+
+def test_an_effect_that_outlasts_one_period_needs_the_second_term() -> None:
+    """A carry-over of 0.8 in the next period and 0.8 again in the one after, against a planted
+    condition effect of 1.00. Measured over ten cohorts of 20 subjects and five conditions:
+    no carry-over term reads 0.73, one period reads 0.85 and two periods read 1.00.
+    """
+    short, long = [], []
+    for seed in range(1, 7):
+        frames, places = _crossover_cohort(seed, carry=0.8, second=0.8, conditions=5)
+        short.append(_condition_estimate(frames, places, with_carry=True))
+        long.append(_condition_estimate(frames, places, with_carry=True, periods=2))
+    assert abs(float(np.mean(long)) - 1.0) < 0.07
+    assert float(np.mean(short)) < 0.92
+    # And the test that goes with it finds the taxa either way; it is the estimate that moved.
+    frames, places = _crossover_cohort(1, carry=0.8, second=0.8, conditions=5)
+    table = crossover(frames, places, carry_over_periods=2)
+    planted = list(frames[0].columns)[: len(frames[0].columns) // 4]
+    assert float(table.loc[planted, "p_value"].median()) < 0.05
+    assert (table["carry_over_p_value"] < 0.05).sum() > 0
+
+
+def test_holding_two_periods_where_only_one_lingers_costs_precision_and_no_bias() -> None:
+    """The price of the degrees of freedom it spends. Measured over twelve cohorts of ten
+    subjects over four conditions, with nothing lingering past one period: the condition effect
+    reads 0.98 against a planted 1.00 either way, and its spread goes from 0.20 to 0.24.
+    """
+    short, long = [], []
+    for seed in range(1, 13):
+        frames, places = _crossover_cohort(seed, carry=0.8, subjects=10, conditions=4)
+        short.append(_condition_estimate(frames, places, with_carry=True))
+        long.append(_condition_estimate(frames, places, with_carry=True, periods=2))
+    assert abs(float(np.mean(short)) - 1.0) < 0.1
+    assert abs(float(np.mean(long)) - 1.0) < 0.1
+    assert float(np.std(long)) > float(np.std(short))
+
+
+def test_two_periods_are_refused_where_three_conditions_cannot_hold_them() -> None:
+    frames, places = _crossover_cohort(1, conditions=3)
+    with pytest.raises(ValueError, match="at least four conditions"):
+        crossover(frames, places, carry_over_periods=2)
+    with pytest.raises(ValueError, match="one period or two"):
+        crossover(*_crossover_cohort(1, conditions=4), carry_over_periods=3)
+    with pytest.raises(ValidationError, match="at least four conditions"):
+        MicrobiomeConfig(
+            group_column="condition",
+            first_group="visit1",
+            second_group="visit3",
+            additional_groups=["visit2"],
+            design="paired",
+            subject_column="subject_id",
+            period_column="period",
+            carry_over_periods=2,
+        )
+    with pytest.raises(ValidationError, match="needs 'period_column'"):
+        MicrobiomeConfig(
+            group_column="condition",
+            first_group="a",
+            second_group="b",
+            carry_over_periods=2,
+        )
+
+
+def test_the_engine_reads_a_crossover_by_the_period_each_sample_belongs_to(
+    tmp_path: Path,
+) -> None:
+    """A planted carry-over, through the whole run: the conditions are compared with what the
+    period before left behind held constant, and the run says how many taxa carry one.
+    """
+    data = _visits(4, drawn_sequences=True, carry_over=0.8)
+    planted = {taxon for taxon, effect in data.true_effects.items() if effect != 0}
+
+    result = _visit_run(data, tmp_path, 4, period_column="period")
+
+    found = [item for item in result.differences if item.q_value < 0.05]
+    assert [item for item in found if item.taxon_id in planted]
+    assert all(item.carry_over_p_value is not None for item in found)
+    # Measured on this cohort: 8 of the 12 taxa called carry one, and nothing does without a
+    # carry-over planted.
+    assert [item for item in found if (item.carry_over_p_value or 1.0) < 0.05]
+    assert any("as a crossover" in line for line in result.warnings)
+    assert any("crossover model over" in line for line in result.methods)
+    assert any("Only the condition immediately before" in line for line in result.limitations)
+
+
+def test_the_engine_holds_two_periods_where_the_run_asks_for_them(tmp_path: Path) -> None:
+    """A planted carry-over that lasts two periods, through the whole run. Measured on this
+    cohort: one period finds 8 of the 10 planted taxa, two periods find 9, and the warning says
+    which model was used.
+    """
+    data = _visits(4, drawn_sequences=True, carry_over=0.8, second_carry_over=0.8)
+    planted = {taxon for taxon, effect in data.true_effects.items() if effect != 0}
+
+    result = _visit_run(data, tmp_path, 4, period_column="period", carry_over_periods=2)
+
+    found = [item for item in result.differences if item.q_value < 0.05]
+    assert len([item for item in found if item.taxon_id in planted]) >= 8
+    assert any("two periods before are carried" in line for line in result.warnings)
+    assert any("Holding two periods costs precision" in line for line in result.limitations)
+
+
+def test_a_period_column_needs_a_crossover_and_not_one_stated_order() -> None:
+    with pytest.raises(ValidationError, match="three or more conditions"):
+        MicrobiomeConfig(
+            group_column="condition",
+            first_group="visit1",
+            second_group="visit2",
+            design="paired",
+            subject_column="subject_id",
+            period_column="period",
+        )
+    with pytest.raises(ValidationError, match="different studies"):
+        MicrobiomeConfig(
+            group_column="condition",
+            first_group="visit1",
+            second_group="visit3",
+            additional_groups=["visit2"],
+            design="paired",
+            subject_column="subject_id",
+            period_column="period",
+            condition_order=["visit1", "visit2", "visit3"],
+        )
 
 
 def test_naming_the_visit_order_splits_the_difference_along_it(tmp_path: Path) -> None:
@@ -966,6 +1097,133 @@ def _ordered_conditions(
     elif kind == "treatment":
         values[:, 2, :8] += 1.0
     return [pd.DataFrame(values[:, index, :]) for index in range(conditions)]
+
+
+def _crossover_cohort(
+    seed: int,
+    *,
+    carry: float = 0.0,
+    second: float = 0.0,
+    subjects: int = 20,
+    taxa: int = 40,
+    conditions: int = 4,
+    effect: float = 1.0,
+) -> tuple[list[pd.DataFrame], NDArray[np.int64]]:
+    """A crossover: each subject takes the conditions in their own order, condition 1 raises the
+    first quarter of the taxa, and what it left behind raises whatever came next.
+    """
+    generator = np.random.default_rng(seed)
+    places = np.array(
+        [np.argsort(generator.permutation(conditions)) for _ in range(subjects)], dtype=int
+    )
+    before = _preceding(places)
+    values = generator.normal(0.0, 1.0, (subjects, conditions, taxa))
+    values += generator.normal(0.0, 2.0, (subjects, 1, taxa))
+    planted = np.zeros(taxa)
+    planted[: taxa // 4] = effect
+    values[:, 1, :] += planted
+    values += (before == 1)[:, :, None] * np.where(planted > 0, carry, 0.0)
+    if second:
+        values += (_two_back(places) == 1)[:, :, None] * np.where(planted > 0, second, 0.0)
+    return [pd.DataFrame(values[:, index, :]) for index in range(conditions)], places
+
+
+def test_the_crossover_is_the_repeated_measures_test_until_a_carry_over_is_asked_for() -> None:
+    """The same comparison, before its sphericity correction. If these disagreed, one of them
+    would be wrong about something other than the carry-over.
+    """
+    frames, places = _crossover_cohort(1, conditions=3)
+    plain = crossover(frames, places, carry_over=False)
+    old = repeated_measures(frames)
+
+    assert float(np.abs(plain["statistic"] - old["statistic"]).max()) < 1e-9
+
+
+def test_ignoring_a_carry_over_pulls_the_condition_effect_towards_nothing() -> None:
+    """What the term is for, measured against a planted effect of exactly one."""
+    estimates: dict[float, list[tuple[float, float]]] = {0.0: [], 1.5: []}
+    for carry in estimates:
+        for seed in range(6):
+            frames, places = _crossover_cohort(seed, carry=carry)
+            estimates[carry].append(
+                (
+                    _condition_estimate(frames, places, with_carry=False),
+                    _condition_estimate(frames, places, with_carry=True),
+                )
+            )
+    quiet = np.array(estimates[0.0])
+    carried = np.array(estimates[1.5])
+
+    # Nothing carried over: the two models agree and both land on the planted effect.
+    assert float(np.mean(quiet[:, 0])) == pytest.approx(1.0, abs=0.1)
+    assert float(np.mean(quiet[:, 1])) == pytest.approx(1.0, abs=0.1)
+    # Measured over 12 cohorts: 0.66 ignoring a carry-over of 1.5, 1.03 with the term.
+    assert float(np.mean(carried[:, 0])) < 0.8
+    assert float(np.mean(carried[:, 1])) == pytest.approx(1.0, abs=0.1)
+
+
+def test_one_order_for_everybody_is_refused_and_a_rotation_is_only_warned_about() -> None:
+    """Where every subject follows the same order there is nothing to separate, and it is
+    refused. A rotation of one order is estimable and nearly useless, which is worth measuring
+    rather than refusing: each condition still follows the same one for all but the first subject.
+    """
+    frames, drawn = _crossover_cohort(2, conditions=4)
+    rotations = np.array([np.argsort(np.roll(np.arange(4), index % 4)) for index in range(20)])
+
+    with pytest.raises(ValueError, match="not a crossover"):
+        crossover(frames, np.tile(np.arange(4), (20, 1)))
+    # Measured: 0.82 for a rotation at any size, 0.12 to 0.43 for sequences drawn per subject.
+    assert carry_over_confounding(rotations) > 0.6
+    assert carry_over_confounding(drawn) < 0.5
+    # It runs, and the engine warns on that number rather than stopping.
+    assert not crossover(frames, rotations).empty
+
+
+def test_a_rotation_of_one_order_costs_almost_every_finding() -> None:
+    """The measurement behind that warning: the same cohorts, read through both designs."""
+    drawn_found: list[float] = []
+    rotated_found: list[float] = []
+    for seed in range(4):
+        frames, drawn = _crossover_cohort(seed, carry=0.8)
+        rotations = np.array(
+            [np.argsort(np.roll(np.arange(4), index % 4)) for index in range(len(drawn))]
+        )
+        planted = slice(0, 10)
+        drawn_found.append(
+            float((crossover(frames, drawn)["q_value"].to_numpy()[planted] < 0.05).mean())
+        )
+        rotated_found.append(
+            float((crossover(frames, rotations)["q_value"].to_numpy()[planted] < 0.05).mean())
+        )
+
+    # Measured over 8 cohorts: 52% of planted taxa called against 1%.
+    assert float(np.mean(drawn_found)) > 0.3
+    assert float(np.mean(rotated_found)) < 0.1
+
+
+def _condition_estimate(
+    frames: list[pd.DataFrame],
+    places: NDArray[np.int64],
+    *,
+    with_carry: bool,
+    periods: int = 1,
+) -> float:
+    """The fitted effect of condition 1, which is where the test plants one."""
+    subjects, conditions = places.shape
+    values = np.stack([frame.to_numpy(dtype=float) for frame in frames], axis=1)
+    observations = values.reshape(subjects * conditions, -1)
+    parts = [
+        np.ones((subjects * conditions, 1)),
+        _dummies(np.repeat(np.arange(subjects), conditions), subjects),
+        _dummies(np.tile(np.arange(conditions), subjects), conditions),
+    ]
+    if with_carry:
+        parts.append(_dummies(_preceding(places).reshape(-1) + 1, conditions + 1))
+        if periods == 2:
+            parts.append(_dummies(_two_back(places).reshape(-1) + 1, conditions + 1))
+    solution, *_ = np.linalg.lstsq(np.hstack(parts), observations, rcond=None)
+    planted = observations.shape[1] // 4
+    return float(solution[subjects, :planted].mean())
 
 
 def test_pairing_every_sample_halves_the_span_and_leaves_the_separation() -> None:
@@ -1198,7 +1456,7 @@ def test_the_report_says_what_the_taxon_test_was_adjusted_for(tmp_path: Path) ->
     report = MicrobiomeEngine().render_report(result.model_dump(), data.manifest, provenance)
     assert "linear model adjusted for batch" in report
     assert "separation and diversity tests carry the same covariates" in report
-    assert "the dispersion test does not" in report
+    assert "the labels are drawn within batch" in report
 
 
 def test_the_separation_a_batch_produces_goes_once_the_batch_is_adjusted_for(
@@ -1225,7 +1483,7 @@ def test_the_separation_a_batch_produces_goes_once_the_batch_is_adjusted_for(
             "config": {"group_column": "condition"},
         },
     )
-    assert "the dispersion test does not" in report
+    assert "the labels are drawn within batch" in report
 
 
 def test_a_real_separation_survives_adjusting_for_a_balanced_covariate(tmp_path: Path) -> None:
@@ -1549,6 +1807,57 @@ def test_a_contaminant_that_reaches_only_some_samples_is_caught_by_prevalence() 
     assert value("OTU001", "prevalence_score") == pytest.approx(1.0)
     assert value("OTU000", "blank_prevalence") == pytest.approx(1.0)
     assert value("OTU000", "sample_prevalence") == pytest.approx(0.1)
+
+
+def _with_shallow_blanks(
+    data: SyntheticMicrobiome, seed: int, blanks: int = 6
+) -> SyntheticMicrobiome:
+    """Blanks holding a few hundred reads spread evenly, which is a clean blank, not a dirty kit.
+
+    The generator writes blanks only beside planted contaminants, so the null is built here.
+    """
+    generator = np.random.default_rng(seed)
+    counts = data.counts
+    shares = np.full(counts.shape[1], 1.0 / counts.shape[1])
+    depths = generator.integers(200, 1000, blanks)
+    rows = np.stack([generator.multinomial(int(depth), shares) for depth in depths])
+    index = pd.Index([f"NULL-B{n:04d}" for n in range(blanks)], name=counts.index.name)
+    metadata = pd.DataFrame(
+        {
+            "subject_id": [f"NULL-BLANK{n:04d}" for n in range(blanks)],
+            "condition": "blank",
+            "read_depth": depths,
+        },
+        index=index,
+    )
+    for column in data.metadata.columns:
+        if column not in metadata.columns:
+            metadata[column] = data.metadata[column].iloc[0]
+    declared = data.manifest.study.sample_count
+    study = data.manifest.study.model_copy(
+        update={"sample_count": None if declared is None else declared + blanks}
+    )
+    return replace(
+        data,
+        manifest=data.manifest.model_copy(update={"study": study}),
+        counts=pd.concat([counts, pd.DataFrame(rows, index=index, columns=counts.columns)]),
+        metadata=pd.concat([data.metadata, metadata[data.metadata.columns]]),
+    )
+
+
+def test_a_screen_that_doubts_most_of_the_table_says_so(tmp_path: Path) -> None:
+    """Measured over six cohorts: blanks like these doubt more than 40% of the taxa, where blanks
+    drawn from the samples' own community doubt 3-12%. The list is still reported; what the run
+    must not do is let it read as contamination."""
+    data = generate_microbiome(
+        SyntheticMicrobiomeConfig(samples=40, taxa=120, affected_taxa=0, cohort_seed=3)
+    )
+    result = run(_with_shallow_blanks(data, 3), tmp_path, permutations=99, blank_value="blank")
+    assert result.suspected_contaminant_count > 0.25 * 120
+    assert any("read too shallowly" in item for item in result.warnings)
+    # The list is capped, and the report and the result both say how many there really were.
+    assert len(result.suspected_contaminants) < result.suspected_contaminant_count
+    assert len(result.suspected_contaminants) == 50
 
 
 def test_a_blank_value_that_marks_nothing_is_refused(tmp_path: Path) -> None:
@@ -1882,12 +2191,12 @@ def test_keeping_the_imaginary_axes_matches_the_identity_that_needs_no_axes() ->
     groups = np.asarray([0] * 20 + [1] * 20, dtype=np.int64)
     by_hand = [_gower_spread(distances, np.flatnonzero(groups == level)) for level in (0, 1)]
 
-    _, _, kept, negative = dispersion(distances, groups, 99, 0, keep_negative=True)
+    _, _, kept, negative, _ = dispersion(distances, groups, 99, 0, keep_negative=True)
     assert negative == pytest.approx(0.052, abs=0.001)
     assert list(kept) == pytest.approx(by_hand, abs=1e-9)
 
     # The real axes alone overstate the spread, because the imaginary part is subtracted.
-    _, _, real_only, _ = dispersion(distances, groups, 99, 0, keep_negative=False)
+    _, _, real_only, *_ = dispersion(distances, groups, 99, 0, keep_negative=False)
     assert all(real > full for real, full in zip(real_only, kept, strict=True))
 
 
@@ -2591,3 +2900,223 @@ def test_a_samples_fraction_is_the_scale_it_was_read_at() -> None:
     deeper_wide.iloc[3] = deeper_wide.iloc[3] * 4
     moved = float((sampling_fractions(deeper_wide) - sampling_fractions(wide)).iloc[3])
     assert moved == pytest.approx(2.0, abs=0.05)
+
+
+def _covariate_cohort(
+    seed: int,
+    *,
+    share_one: float,
+    share_two: float,
+    shift: float = 2.0,
+    spread: tuple[float, float] = (1.0, 1.0),
+    per_group: int = 30,
+    taxa: int = 60,
+) -> tuple[NDArray[np.float64], NDArray[np.int64], NDArray[np.int64]]:
+    """Two groups, a covariate held by different shares of each, and the covariate moving where a
+    sample sits rather than how spread it is. Returns the distances, the groups and the covariate.
+    """
+    generator = np.random.default_rng(seed)
+    groups, covariate, rows = [], [], []
+    base = generator.normal(4.0, 1.0, taxa)
+    moved = base + shift * generator.normal(0.0, 1.0, taxa)
+    for group, share in ((0, share_one), (1, share_two)):
+        for _ in range(per_group):
+            marked = generator.random() < share
+            centre = moved if marked else base
+            row = np.exp(centre + generator.normal(0.0, spread[group], taxa))
+            rows.append(generator.poisson(row / row.sum() * 20000))
+            groups.append(group)
+            covariate.append(int(marked))
+    counts = pd.DataFrame(rows, columns=[f"t{index}" for index in range(taxa)])
+    return bray_curtis(counts), np.asarray(groups), np.asarray(covariate)
+
+
+def test_an_unbalanced_covariate_is_read_as_spread_until_it_is_held_still() -> None:
+    free, held = [], []
+    for seed in range(1, 21):
+        distances, groups, covariate = _covariate_cohort(seed, share_one=0.95, share_two=0.05)
+        free.append(dispersion(distances, groups, 199, seed)[1])
+        held.append(
+            dispersion(distances, groups, 199, seed, strata=covariate, cell_centres=True)[1]
+        )
+    # Nothing is planted in either: the covariate moves where samples sit, and a free draw reads
+    # that as spread. Measured 9 of 40 against 2 of 40 over twice as many cohorts.
+    assert sum(value < 0.05 for value in free) >= 3
+    assert sum(value < 0.05 for value in held) <= 1
+
+
+def test_holding_a_balanced_covariate_still_does_not_cost_the_spread_test() -> None:
+    free, held = [], []
+    for seed in range(1, 13):
+        distances, groups, covariate = _covariate_cohort(
+            seed, share_one=0.5, share_two=0.5, spread=(0.88, 1.12)
+        )
+        free.append(dispersion(distances, groups, 199, seed)[1])
+        held.append(
+            dispersion(distances, groups, 199, seed, strata=covariate, cell_centres=True)[1]
+        )
+    called_free = sum(value < 0.05 for value in free)
+    assert called_free >= 9
+    assert sum(value < 0.05 for value in held) >= called_free
+
+
+def test_a_covariate_and_subjects_cannot_both_hold_the_spread_test_still() -> None:
+    distances, groups, covariate = _covariate_cohort(1, share_one=0.5, share_two=0.5)
+    with pytest.raises(ValueError, match="within subjects or within a covariate"):
+        dispersion(distances, groups, 9, 1, blocks=covariate, strata=covariate)
+    with pytest.raises(ValueError, match="needs the strata"):
+        dispersion(distances, groups, 9, 1, cell_centres=True)
+
+
+def _batch_moved(
+    seed: int, *, share: float, taxa: int = 50, shift: float = 2.0
+) -> SyntheticMicrobiome:
+    """A cohort with nothing differing between the conditions, and a batch that lifts half the
+    taxa and is held by `share` of one condition and 1 - share of the other.
+    """
+    data = generate_microbiome(
+        SyntheticMicrobiomeConfig(
+            samples=60, taxa=80, biology_seed=seed, cohort_seed=seed, affected_taxa=0
+        )
+    )
+    generator = np.random.default_rng(seed + 500)
+    case = data.metadata["condition"].to_numpy() == "case"
+    marked = np.where(
+        case, generator.random(len(case)) < share, generator.random(len(case)) < 1 - share
+    )
+    counts = data.counts.copy()
+    affected = list(counts.columns[:taxa])
+    counts.loc[marked, affected] = (
+        counts.loc[marked, affected].to_numpy(dtype=float) * 2**shift
+    ).astype(int)
+    metadata = data.metadata.copy()
+    metadata["batch"] = np.where(marked, "first", "second")
+    return SyntheticMicrobiome(
+        manifest=data.manifest, counts=counts, metadata=metadata, true_effects={}
+    )
+
+
+def test_a_run_holds_an_unbalanced_batch_still_in_the_spread_test(tmp_path: Path) -> None:
+    data = _batch_moved(5, share=0.95)
+    plain = run(data, tmp_path, permutations=199)
+    assert plain.dispersion is not None
+    assert plain.dispersion.p_value < 0.05  # and nothing differs between the conditions
+    assert plain.dispersion.adjusted_for == []
+
+    adjusted = run(data, tmp_path, permutations=199, categorical_covariates=["batch"])
+    assert adjusted.dispersion is not None
+    assert adjusted.dispersion.p_value > 0.05
+    assert adjusted.dispersion.adjusted_for == ["batch"]
+    # At 0.95 against 0.05 the smaller cells hold one or two samples, which have no spread of
+    # their own, so the distance stays the group's.
+    assert adjusted.dispersion.cell_centres is False
+    assert "drawing labels within batch" in adjusted.dispersion.test
+
+
+def test_a_cell_with_enough_samples_gets_its_own_centre(tmp_path: Path) -> None:
+    data = _batch_moved(6, share=0.8)
+    adjusted = run(data, tmp_path, permutations=99, categorical_covariates=["batch"])
+    assert adjusted.dispersion is not None
+    assert adjusted.dispersion.cell_centres is True
+    assert "each group's and covariate's centre" in adjusted.dispersion.test
+
+
+def test_a_covariate_that_nearly_follows_the_grouping_is_warned_about(tmp_path: Path) -> None:
+    data = _batch_moved(5, share=0.95)
+    adjusted = run(data, tmp_path, permutations=99, categorical_covariates=["batch"])
+    assert any("nearly follows the grouping" in warning for warning in adjusted.warnings)
+
+    balanced = _batch_moved(5, share=0.5)
+    even = run(balanced, tmp_path, permutations=99, categorical_covariates=["batch"])
+    assert not any("nearly follows the grouping" in warning for warning in even.warnings)
+
+
+def test_the_widest_gap_between_two_groups_in_one_level_is_what_is_measured() -> None:
+    groups = np.array([0] * 10 + [1] * 10)
+    alone = np.array([0] * 10 + [1] * 10)
+    assert stratum_imbalance(groups, alone) == pytest.approx(1.0)
+    even = np.array([0, 1] * 10)
+    assert stratum_imbalance(groups, even) == pytest.approx(0.0)
+
+
+def _contamination_scores(seed: int, landed: float) -> tuple[set[str], pd.DataFrame]:
+    """Both of decontam's pieces of evidence, for a contaminant that lands in some samples."""
+    from nexus.engines.microbiome.analysis import concentration_contamination, contamination
+
+    data = generate_microbiome(
+        SyntheticMicrobiomeConfig(
+            dataset_id=f"synthetic-contaminated-{seed}",
+            biology_seed=seed,
+            cohort_seed=seed,
+            taxa=150,
+            samples=80,
+            affected_taxa=0,
+            minimum_depth=5_000,
+            maximum_depth=20_000,
+            blank_samples=6,
+            contaminant_taxa=5,
+            measure_concentration=True,
+            contaminated_share=landed,
+        )
+    )
+    counts = data.counts
+    real = counts.loc[[name for name in counts.index if "-M" in name]]
+    blanks = counts.loc[[name for name in counts.index if "-B" in name]]
+    concentrations = data.metadata.loc[real.index, "dna_concentration"].astype(float)
+    by_blank = contamination(real, blanks)
+    by_concentration = concentration_contamination(real, concentrations)
+    scores = pd.DataFrame(
+        {
+            "prevalence": by_blank["prevalence_score"].astype(float),
+            "frequency": by_concentration["frequency_score"]
+            .reindex(by_blank.index)
+            .astype(float)
+            .fillna(1.0),
+            "share_ratio": by_blank["share_ratio"].astype(float),
+        }
+    )
+    return set(data.contaminants), scores
+
+
+def test_a_sporadic_contaminant_is_the_case_the_two_screens_swap_places_on() -> None:
+    """Which piece of evidence works depends on how much of the cohort the kit reached."""
+    everywhere, wide = _contamination_scores(1, 1.0)
+    sometimes, narrow = _contamination_scores(1, 0.3)
+
+    def called(planted: set[str], scores: pd.DataFrame, column: str) -> int:
+        return len(set(scores.index[scores[column] < 0.1]) & planted)
+
+    # Reagent contamination is in every sample, so there is no prevalence to compare.
+    assert called(everywhere, wide, "prevalence") == 0
+    assert called(everywhere, wide, "frequency") >= 3
+    # Handled into a third of them, the falling line has too few points and prevalence sees it.
+    # Over eight cohorts the frequency test finds 1 of 40 at this level, so 1 here is not 0.
+    assert called(sometimes, narrow, "prevalence") >= 1
+    assert called(sometimes, narrow, "frequency") <= 1
+    # The share of the reads finds it either way, which is why the engine reports it beside them.
+    for planted, scores in ((everywhere, wide), (sometimes, narrow)):
+        assert set(scores.index[scores["share_ratio"] > 2.0]) == planted
+
+
+def test_joining_the_two_contamination_scores_is_never_better_than_the_better_one() -> None:
+    """Why decision 234 reports them separately: Fisher's method dilutes whichever one works."""
+    totals = dict.fromkeys(("prevalence", "frequency", "either", "combined"), 0)
+    planted_total = 0
+    for seed in (1, 2, 3, 4):
+        for landed in (1.0, 0.5, 0.3):
+            planted, scores = _contamination_scores(seed, landed)
+            planted_total += len(planted)
+            scores = scores.copy()
+            scores["either"] = scores[["prevalence", "frequency"]].min(axis=1)
+            together = -2.0 * (
+                np.log(scores["prevalence"].clip(lower=1e-12))
+                + np.log(scores["frequency"].clip(lower=1e-12))
+            )
+            scores["combined"] = stats.chi2.sf(together, 4)
+            for rule in totals:
+                totals[rule] += len(set(scores.index[scores[rule] < 0.1]) & planted)
+
+    assert totals["either"] >= totals["combined"], (
+        "the minimum of the two is at least as good everywhere, so one fused number buys nothing"
+    )
+    assert totals["either"] >= max(totals["prevalence"], totals["frequency"])

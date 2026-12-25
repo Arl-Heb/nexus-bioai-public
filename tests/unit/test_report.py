@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from nexus.engines.clustering import average_linkage, butina, single_linkage
-from nexus.engines.reporting import escape, number
+from nexus.engines.reporting import escape, many, number, reproducibility_section
 
 
 def test_untrusted_text_cannot_add_html_links_or_table_cells() -> None:
@@ -20,6 +20,36 @@ def test_numbers() -> None:
     assert number(0.0) == "0.000"
     assert number(0.12345) == "0.123"
     assert number(1.5e-9) == "1.50e-09"
+
+
+def test_a_count_of_one_is_not_written_as_a_plural() -> None:
+    assert many(1, "term") == "1 term"
+    assert many(0, "term") == "0 terms"
+    assert many(2, "term") == "2 terms"
+    assert many(1, "analysis", "analyses") == "1 analysis"
+    assert many(3, "analysis", "analyses") == "3 analyses"
+
+
+def test_a_setting_that_holds_nothing_says_so() -> None:
+    """An empty list rendered to nothing, so the line stopped at the colon."""
+    lines = reproducibility_section(
+        {
+            "run_id": "r1",
+            "code": {"version": "0.1.0", "git_commit": "abc", "uncommitted_changes": False},
+            "environment": {"python": "3.12", "platform": "linux", "packages": {"numpy": "2"}},
+            "dataset": {"files": []},
+            "config": {"covariates": [], "depth": 0, "seed": 7, "column": None, "names": ["a"]},
+        }
+    )
+    written = dict(
+        line.removeprefix("- `").split("`: ", 1) for line in lines if line.startswith("- `")
+    )
+    assert written["covariates"] == "none"
+    assert written["column"] == "none"
+    # Zero is a setting, not an absence.
+    assert written["depth"] == "0"
+    assert written["seed"] == "7"
+    assert written["names"] == "a"
 
 
 def test_single_linkage_joins_chains_of_links_and_keeps_lone_names() -> None:

@@ -102,7 +102,10 @@ def _synth(_: Settings, arguments: argparse.Namespace) -> None:
 
 def _synth_proteins(_: Settings, arguments: argparse.Namespace) -> None:
     config = SyntheticProteinConfig(
-        dataset_id=arguments.dataset_id, families=arguments.families, members=arguments.members
+        dataset_id=arguments.dataset_id,
+        families=arguments.families,
+        members=arguments.members,
+        length_spread=arguments.length_spread,
     )
     proteins = generate_proteins(config)
     proteins.write(arguments.output)
@@ -357,10 +360,13 @@ def _measure_large_image(_: Settings, arguments: argparse.Namespace) -> None:
 def _index_entities(settings: Settings, arguments: argparse.Namespace) -> None:
     """For runs that finished before the index existed."""
     engine = create_database_engine(settings)
-    with create_session_factory(engine)() as session:
-        runs, entities = index_everything(
-            session, project_id=UUID(arguments.project_id) if arguments.project_id else None
-        )
+    try:
+        with create_session_factory(engine)() as session:
+            runs, entities = index_everything(
+                session, project_id=UUID(arguments.project_id) if arguments.project_id else None
+            )
+    finally:
+        engine.dispose()
     print(f"Indexed {entities} named things from {runs} finished runs")
 
 
@@ -503,7 +509,11 @@ def _demo(settings: Settings, arguments: argparse.Namespace) -> None:
                 raise NexusError(f"Run {run.id} did not succeed: {run.error}")
             return run
 
-        proteins = generate_proteins(SyntheticProteinConfig(dataset_id=f"proteins-{suffix}"))
+        proteins = generate_proteins(
+            # A spread, because a family whose members are all one length makes the length
+            # figure a solid block and never exercises the coverage warning beside a hit.
+            SyntheticProteinConfig(dataset_id=f"proteins-{suffix}", length_spread=25)
+        )
         with store.staging_directory() as directory:
             proteins.write(directory)
             with (directory / FASTA_NAME).open("rb") as fasta:
@@ -528,7 +538,10 @@ def _demo(settings: Settings, arguments: argparse.Namespace) -> None:
         proteins_run = execute("protein_sequence_analysis", 2, {})
         reference = generate_proteins(
             SyntheticProteinConfig(
-                dataset_id=f"protein-reference-{suffix}", cohort_seed=2, members=2
+                dataset_id=f"protein-reference-{suffix}",
+                cohort_seed=2,
+                members=2,
+                length_spread=25,
             )
         )
         with store.staging_directory() as directory:
@@ -782,33 +795,53 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="nexus", description="NEXUS BioAI. Research use only.")
     commands = parser.add_subparsers(required=True, metavar="command")
 
-    doctor = commands.add_parser("doctor", help="show the CPU, memory and GPU that were found")
+    # `--help` is the only description of this tool anybody reads, so every argument carries a
+    # line of its own. A bare `--features` says nothing about what it counts.
+    def command(name: str, what: str) -> argparse.ArgumentParser:
+        return commands.add_parser(name, help=what, description=what)
+
+    doctor = command("doctor", "show the CPU, memory and GPU that were found")
     doctor.set_defaults(handler=_doctor)
 
-    worker = commands.add_parser("worker", help="execute queued analysis runs")
+    worker = command("worker", "execute queued analysis runs")
     worker.add_argument("--until-idle", action="store_true", help="exit when the queue is empty")
     worker.set_defaults(handler=_worker)
 
-    synth = commands.add_parser("synth", help="write a synthetic expression dataset")
-    synth.add_argument("output", type=Path)
-    synth.add_argument("--dataset-id", default="synthetic-expression")
-    synth.add_argument("--cohort-seed", type=int, default=1)
-    synth.add_argument("--subjects", type=int, default=120)
-    synth.add_argument("--features", type=int, default=500)
+    synth = command("synth", "write a synthetic expression dataset")
+    synth.add_argument("output", type=Path, help="directory to write the dataset into")
+    synth.add_argument(
+        "--dataset-id", default="synthetic-expression", help="name the dataset is written under"
+    )
+    synth.add_argument(
+        "--cohort-seed", type=int, default=1, help="seed for the cohort; same seed, same data"
+    )
+    synth.add_argument("--subjects", type=int, default=120, help="samples in the cohort")
+    synth.add_argument("--features", type=int, default=500, help="genes measured per sample")
     synth.set_defaults(handler=_synth)
 
-    proteins = commands.add_parser("synth-proteins", help="write synthetic protein families")
-    proteins.add_argument("output", type=Path)
-    proteins.add_argument("--dataset-id", default="synthetic-proteins")
-    proteins.add_argument("--families", type=int, default=5)
-    proteins.add_argument("--members", type=int, default=4)
+    proteins = command("synth-proteins", "write synthetic protein families")
+    proteins.add_argument("output", type=Path, help="directory to write the FASTA into")
+    proteins.add_argument(
+        "--dataset-id", default="synthetic-proteins", help="name the dataset is written under"
+    )
+    proteins.add_argument("--families", type=int, default=5, help="families to generate")
+    proteins.add_argument("--members", type=int, default=4, help="sequences per family")
+    proteins.add_argument(
+        "--length-spread",
+        type=int,
+        default=0,
+        help="how far a member's length may wander from its family's, in residues; 0 gives every "
+        "member the same length",
+    )
     proteins.set_defaults(handler=_synth_proteins)
 
-    structures = commands.add_parser("synth-structures", help="write synthetic structure families")
-    structures.add_argument("output", type=Path)
-    structures.add_argument("--dataset-id", default="synthetic-structures")
-    structures.add_argument("--families", type=int, default=3)
-    structures.add_argument("--members", type=int, default=2)
+    structures = command("synth-structures", "write synthetic structure families")
+    structures.add_argument("output", type=Path, help="directory to write the PDB files into")
+    structures.add_argument(
+        "--dataset-id", default="synthetic-structures", help="name the dataset is written under"
+    )
+    structures.add_argument("--families", type=int, default=3, help="folds to generate")
+    structures.add_argument("--members", type=int, default=2, help="structures per fold")
     structures.add_argument(
         "--permuted-members",
         type=int,
@@ -817,61 +850,80 @@ def _parser() -> argparse.ArgumentParser:
     )
     structures.set_defaults(handler=_synth_structures)
 
-    compounds = commands.add_parser("synth-compounds", help="write synthetic compound series")
-    compounds.add_argument("output", type=Path)
-    compounds.add_argument("--dataset-id", default="synthetic-compounds")
-    compounds.add_argument("--series", type=int, default=4)
-    compounds.add_argument("--members", type=int, default=6)
+    compounds = command("synth-compounds", "write synthetic compound series")
+    compounds.add_argument("output", type=Path, help="directory to write the table into")
+    compounds.add_argument(
+        "--dataset-id", default="synthetic-compounds", help="name the dataset is written under"
+    )
+    compounds.add_argument("--series", type=int, default=4, help="scaffolds to build around")
+    compounds.add_argument("--members", type=int, default=6, help="compounds per scaffold")
     compounds.set_defaults(handler=_synth_compounds)
 
-    images = commands.add_parser("synth-images", help="write synthetic images with known objects")
-    images.add_argument("output", type=Path)
-    images.add_argument("--dataset-id", default="synthetic-images")
-    images.add_argument("--images", type=int, default=8)
-    images.add_argument("--size", type=int, default=256)
-    images.add_argument("--objects", type=int, default=25)
+    images = command("synth-images", "write synthetic images with known objects")
+    images.add_argument("output", type=Path, help="directory to write the images into")
+    images.add_argument(
+        "--dataset-id", default="synthetic-images", help="name the dataset is written under"
+    )
+    images.add_argument("--images", type=int, default=8, help="images to draw")
+    images.add_argument("--size", type=int, default=256, help="side of each image, in pixels")
+    images.add_argument("--objects", type=int, default=25, help="objects planted in each image")
     images.set_defaults(handler=_synth_images)
 
-    microbiome = commands.add_parser("synth-microbiome", help="write a synthetic taxon table")
-    microbiome.add_argument("output", type=Path)
-    microbiome.add_argument("--dataset-id", default="synthetic-microbiome")
-    microbiome.add_argument("--samples", type=int, default=80)
-    microbiome.add_argument("--taxa", type=int, default=150)
+    microbiome = command("synth-microbiome", "write a synthetic taxon table")
+    microbiome.add_argument("output", type=Path, help="directory to write the table into")
+    microbiome.add_argument(
+        "--dataset-id", default="synthetic-microbiome", help="name the dataset is written under"
+    )
+    microbiome.add_argument("--samples", type=int, default=80, help="samples in the cohort")
+    microbiome.add_argument("--taxa", type=int, default=150, help="taxa in the table")
     microbiome.set_defaults(handler=_synth_microbiome)
 
-    pubmed = commands.add_parser("fetch-pubmed", help="fetch literature records from PubMed")
+    pubmed = command("fetch-pubmed", "fetch literature records from PubMed")
     pubmed.add_argument("term", help="a PubMed query, as you would type it there")
-    pubmed.add_argument("output", type=Path)
-    pubmed.add_argument("--dataset-id", default="pubmed-search")
-    pubmed.add_argument("--max-records", type=int, default=200)
+    pubmed.add_argument("output", type=Path, help="directory to write the records into")
+    pubmed.add_argument(
+        "--dataset-id", default="pubmed-search", help="name the dataset is written under"
+    )
+    pubmed.add_argument(
+        "--max-records", type=int, default=200, help="most records to ask PubMed for"
+    )
     pubmed.set_defaults(handler=_fetch_pubmed)
 
-    references = commands.add_parser(
-        "import-references", help="read a BibTeX or RIS export as a literature dataset"
-    )
+    references = command("import-references", "read a BibTeX or RIS export as a literature dataset")
     references.add_argument("file", type=Path, help="a .bib, .ris or .nbib file you exported")
-    references.add_argument("output", type=Path)
-    references.add_argument("--dataset-id", default="reference-list")
+    references.add_argument("output", type=Path, help="directory to write the dataset into")
+    references.add_argument(
+        "--dataset-id", default="reference-list", help="name the dataset is written under"
+    )
     references.add_argument("--name", default=None, help="what to call the dataset")
     references.set_defaults(handler=_import_references)
 
-    chembl = commands.add_parser("fetch-chembl", help="fetch measured activities from ChEMBL")
+    chembl = command("fetch-chembl", "fetch measured activities from ChEMBL")
     chembl.add_argument("target", help="a ChEMBL target identifier, such as CHEMBL203")
-    chembl.add_argument("output", type=Path)
-    chembl.add_argument("--dataset-id", default="chembl-activities")
-    chembl.add_argument("--standard-type", choices=ACTIVITY_TYPES, default="IC50")
+    chembl.add_argument("output", type=Path, help="directory to write the activities into")
+    chembl.add_argument(
+        "--dataset-id", default="chembl-activities", help="name the dataset is written under"
+    )
+    chembl.add_argument(
+        "--standard-type",
+        choices=ACTIVITY_TYPES,
+        default="IC50",
+        help="the measurement to keep; two kinds of measurement do not belong in one column",
+    )
     chembl.add_argument(
         "--assay-type",
         choices=["B", "F", "A", "P", "T", "U", "any"],
         default="B",
         help="B is a binding assay, F functional",
     )
-    chembl.add_argument("--max-records", type=int, default=2000)
+    chembl.add_argument(
+        "--max-records", type=int, default=2000, help="most activities to ask ChEMBL for"
+    )
     chembl.set_defaults(handler=_fetch_chembl)
 
-    bleed = commands.add_parser(
+    bleed = command(
         "measure-bleed",
-        help="measure a channel bleed matrix from a directory of single-stain controls",
+        "measure a channel bleed matrix from a directory of single-stain controls",
     )
     bleed.add_argument("directory", type=Path, help="a written imaging dataset of controls")
     bleed.add_argument(
@@ -881,9 +933,9 @@ def _parser() -> argparse.ArgumentParser:
     )
     bleed.set_defaults(handler=_measure_bleed)
 
-    large = commands.add_parser(
+    large = command(
         "measure-large-image",
-        help="measure one image that is too large to hold in memory, tile by tile",
+        "measure one image that is too large to hold in memory, tile by tile",
     )
     large.add_argument("image", type=Path, help="an uncompressed TIFF, one plane or a stack")
     large.add_argument(
@@ -901,10 +953,26 @@ def _parser() -> argparse.ArgumentParser:
         default=128,
         help="pixels read around every tile; must be wider than the largest object",
     )
-    large.add_argument("--smoothing", type=float, default=1.0)
-    large.add_argument("--minimum-pixels", type=int, default=50)
-    large.add_argument("--flatten-radius", type=int, default=0)
-    large.add_argument("--keep-touching-together", action="store_true")
+    large.add_argument(
+        "--smoothing",
+        type=float,
+        default=1.0,
+        help="blur applied before the threshold, in pixels; 0 leaves the image as it is",
+    )
+    large.add_argument(
+        "--minimum-pixels", type=int, default=50, help="objects smaller than this are dropped"
+    )
+    large.add_argument(
+        "--flatten-radius",
+        type=int,
+        default=0,
+        help="radius of the background estimate taken off first, in pixels; 0 takes off nothing",
+    )
+    large.add_argument(
+        "--keep-touching-together",
+        action="store_true",
+        help="leave touching objects as one instead of parting them",
+    )
     large.add_argument("--limit", type=int, default=2000, help="objects kept in the CSV")
     large.add_argument(
         "--full-scale",
@@ -914,41 +982,43 @@ def _parser() -> argparse.ArgumentParser:
     )
     large.set_defaults(handler=_measure_large_image)
 
-    index = commands.add_parser(
+    index = command(
         "index-entities",
-        help="index what finished runs named, so findings can be followed across engines",
+        "index what finished runs named, so findings can be followed across engines",
     )
     index.add_argument("--project-id", help="only the runs of this project")
     index.set_defaults(handler=_index_entities)
 
-    study = commands.add_parser(
-        "study", help="write several finished runs up as one document or archive"
-    )
+    study = command("study", "write several finished runs up as one document or archive")
     study.add_argument("run_id", nargs="+", help="the runs to write up, in the order to read them")
     study.add_argument("output", type=Path, help="a .md file, or a .zip for the figures as well")
-    study.add_argument("--title", default="NEXUS BioAI study")
+    study.add_argument(
+        "--title", default="NEXUS BioAI study", help="heading the document is written under"
+    )
     study.add_argument(
         "--no-pictures", action="store_true", help="leave the drawn figures out of a zip"
     )
     study.set_defaults(handler=_study)
 
-    pdb = commands.add_parser("fetch-pdb", help="download structure entries from the PDB archive")
+    pdb = command("fetch-pdb", "download structure entries from the PDB archive")
     pdb.add_argument("entries", nargs="+", help="PDB identifiers, such as 1CRN 2HHB")
-    pdb.add_argument("output", type=Path)
-    pdb.add_argument("--dataset-id", default="pdb-structures")
+    pdb.add_argument("output", type=Path, help="directory to write the structures into")
+    pdb.add_argument(
+        "--dataset-id", default="pdb-structures", help="name the dataset is written under"
+    )
     pdb.add_argument("--name", default=None, help="what to call the dataset")
     pdb.set_defaults(handler=_fetch_pdb)
 
-    geo = commands.add_parser("fetch-geo", help="download an expression study from NCBI GEO")
+    geo = command("fetch-geo", "download an expression study from NCBI GEO")
     geo.add_argument("series", help="a GEO series accession, such as GSE121812")
-    geo.add_argument("output", type=Path)
+    geo.add_argument("output", type=Path, help="directory to write the study into")
     geo.add_argument(
         "--value-scale",
         choices=[scale.value for scale in ValueScale],
         required=True,
         help="what the values are; a series matrix does not say, and it is never guessed",
     )
-    geo.add_argument("--dataset-id", default="geo-series")
+    geo.add_argument("--dataset-id", default="geo-series", help="name the dataset is written under")
     geo.add_argument("--platform", default=None, help="for a series split across platforms")
     geo.add_argument(
         "--subject-column",
@@ -963,25 +1033,39 @@ def _parser() -> argparse.ArgumentParser:
     )
     geo.set_defaults(handler=_fetch_geo)
 
-    mgnify = commands.add_parser("fetch-mgnify", help="download a microbiome study from MGnify")
+    mgnify = command("fetch-mgnify", "download a microbiome study from MGnify")
     mgnify.add_argument("study", help="a MGnify study accession, such as MGYS00001188")
-    mgnify.add_argument("output", type=Path)
-    mgnify.add_argument("--dataset-id", default="mgnify-study")
+    mgnify.add_argument("output", type=Path, help="directory to write the study into")
+    mgnify.add_argument(
+        "--dataset-id", default="mgnify-study", help="name the dataset is written under"
+    )
     mgnify.set_defaults(handler=_fetch_mgnify)
 
-    key = commands.add_parser("key", help="create, list or revoke API keys")
+    key = command("key", "create, list or revoke API keys")
     key_actions = key.add_subparsers(required=True, metavar="action", dest="action")
     key.set_defaults(handler=_key)
     create = key_actions.add_parser("create", help="create a key and print its token once")
-    create.add_argument("name")
-    create.add_argument("--role", choices=ROLES, default="reader")
-    create.add_argument("--expires-in-days", type=int, default=None)
+    create.add_argument("name", help="what the key is for, so it can be told from the others")
+    create.add_argument(
+        "--role", choices=ROLES, default="reader", help="what the key is allowed to do"
+    )
+    create.add_argument(
+        "--expires-in-days",
+        type=int,
+        default=None,
+        help="days until the key stops working; left out, it does not expire",
+    )
     key_actions.add_parser("list", help="list the keys, without their tokens")
     revoke = key_actions.add_parser("revoke", help="revoke a key by its id")
-    revoke.add_argument("key_id")
+    revoke.add_argument("key_id", help="the id `key list` shows, not the token")
 
-    demo = commands.add_parser("demo", help="run the whole workflow on synthetic data")
-    demo.add_argument("--output", type=Path, default=Path("var/demo"))
+    demo = command("demo", "run the whole workflow on synthetic data")
+    demo.add_argument(
+        "--output",
+        type=Path,
+        default=Path("var/demo"),
+        help="directory the datasets and reports are written into",
+    )
     demo.set_defaults(handler=_demo)
     return parser
 

@@ -16,16 +16,29 @@ class ActivityConfig(EngineConfig):
     activity_column: str = Field(
         description="Column of the compound table holding the measured or simulated activity"
     )
-    task: Task = "regression"
+    task: Task = Field(
+        default="regression",
+        description="Predict the activity itself, or whether a compound is active",
+    )
     active_above: float | None = Field(
         default=None,
         description="For classification: the activity above which a compound counts as active",
     )
-    estimator: Estimator = "random_forest"
-    use_fingerprints: bool = True
-    use_descriptors: bool = True
-    cv_folds: int = Field(default=5, ge=2, le=10)
-    trees: int = Field(default=300, ge=10, le=2000)
+    estimator: Estimator = Field(default="random_forest", description="Model to fit")
+    use_fingerprints: bool = Field(
+        default=True, description="Describe each compound by its Morgan fingerprint"
+    )
+    use_descriptors: bool = Field(
+        default=True, description="Describe each compound by its calculated properties as well"
+    )
+    cv_folds: int = Field(
+        default=5,
+        ge=2,
+        le=10,
+        description="Folds of the cross-validation; the folds are split by scaffold, so a series "
+        "is never on both sides of a split",
+    )
+    trees: int = Field(default=300, ge=10, le=2000, description="Trees in the forest")
     shuffled_repeats: int = Field(
         default=3,
         ge=0,
@@ -63,7 +76,12 @@ class ActivityConfig(EngineConfig):
             "counts as inside the model's applicability domain"
         ),
     )
-    seed: int = Field(default=0, ge=0, le=2**32 - 1)
+    seed: int = Field(
+        default=0,
+        ge=0,
+        le=2**32 - 1,
+        description="Seed for the folds, the shuffles and the model; same seed, same answer",
+    )
 
     @model_validator(mode="after")
     def _threshold_for_classification(self) -> "ActivityConfig":
@@ -77,7 +95,7 @@ class ActivityConfig(EngineConfig):
 
 
 class ActivityValidationConfig(EngineConfig):
-    model_id: UUID
+    model_id: UUID = Field(description="The finished run whose model is to be tried on this data")
     activity_column: str | None = Field(
         default=None,
         description="Column holding the activity here, when it is named differently from training",
@@ -125,7 +143,7 @@ class Performance(BaseModel):
         default=None, description="The same metric with the labels shuffled, averaged over repeats"
     )
     beats_baseline: bool = Field(
-        default=False, description="Scores above a model that uses no features at all"
+        default=False, description="Scores clearly above a model that uses no features at all"
     )
     beats_shuffled: bool | None = Field(
         default=None, description="Scores clearly above every shuffled-label repeat"
@@ -158,7 +176,11 @@ class PredictionPoint(BaseModel):
     measured: float
     predicted: float
     nearest_similarity: float
-    inside_domain: bool
+    inside_domain: bool = Field(
+        description="The nearest training compound is at least inside_domain_above similar to "
+        "this one. It says the model has seen chemistry like this, not that the prediction is "
+        "right"
+    )
 
 
 class FeatureImportance(BaseModel):
@@ -174,8 +196,12 @@ class SubstitutionEffect(BaseModel):
     mean_change: float = Field(description="Mean change in the activity, in its own units")
     sd_change: float
     largest_change: float
+    same_direction: int = Field(
+        default=0, description="Pairs that moved the way the mean did; the rest moved against it"
+    )
     consistent: bool = Field(
-        description="The mean change is larger than the spread, so the pairs agree in direction"
+        description="The mean change is larger than the spread around it. Not the same as every "
+        "pair agreeing in direction, which same_direction counts"
     )
 
 
@@ -192,8 +218,16 @@ class ActivityCliff(BaseModel):
 class MatchedPairs(BaseModel):
     compared: int = Field(description="Pairs found, before any grouping")
     cores: int = Field(description="Distinct cores those pairs were built on")
-    substitutions: list[SubstitutionEffect]
-    cliffs: list[ActivityCliff]
+    substitutions: list[SubstitutionEffect] = Field(
+        description="Substitutions seen on enough pairs to summarise, up to a cap"
+    )
+    substitutions_found: int = Field(
+        default=0, description="Substitutions summarised, before the reporting cap"
+    )
+    cliffs: list[ActivityCliff] = Field(
+        description="The pairs that move the activity most on one substitution, up to a cap"
+    )
+    cliffs_found: int = Field(default=0, description="Cliffs found, before the reporting cap")
     cliff_above: float
 
 
