@@ -23,7 +23,7 @@ Four genes from the demo, with a dot for every sample. It compares two groups ge
 </details>
 
 <details>
-<summary><picture><img src="./docs/readme/survival-button.svg" height="66" align="middle" alt="Survival: how long until it happens?"></picture></summary>
+<summary><picture><img src="./docs/readme/survival-button.svg" height="66" align="middle" alt="Survival: how long does it take?"></picture></summary>
 <br>
 
 <picture><img src="./docs/readme/survival.svg" width="560" alt="Eleven genes and how much each raises or lowers the risk. Only SYN00042 stands out."></picture>
@@ -63,7 +63,7 @@ It compares every sequence with every other one and sorts them into families. It
 </details>
 
 <details>
-<summary><picture><img src="./docs/readme/structures-button.svg" height="66" align="middle" alt="Protein structures: do they fold the same way?"></picture></summary>
+<summary><picture><img src="./docs/readme/structures-button.svg" height="66" align="middle" alt="Protein structures: do they fold alike?"></picture></summary>
 <br>
 
 <picture><img src="./docs/readme/structures.svg" width="560" alt="Two protein chains move together and turn until one lies over the other."></picture>
@@ -73,7 +73,7 @@ It turns one protein until it sits as closely as possible over another, measures
 </details>
 
 <details>
-<summary><picture><img src="./docs/readme/compounds-button.svg" height="66" align="middle" alt="Compounds: what do they have in common?"></picture></summary>
+<summary><picture><img src="./docs/readme/compounds-button.svg" height="66" align="middle" alt="Compounds: what do they share?"></picture></summary>
 <br>
 
 <picture><img src="./docs/readme/compounds.svg" width="560" alt="Thirty-six dots stack into five piles, each above a drawing of the chemical core those compounds share."></picture>
@@ -83,7 +83,7 @@ It reads chemical structures, works out their properties, applies the usual drug
 </details>
 
 <details>
-<summary><picture><img src="./docs/readme/papers-button.svg" height="66" align="middle" alt="Research papers: what are people writing about?"></picture></summary>
+<summary><picture><img src="./docs/readme/papers-button.svg" height="66" align="middle" alt="Research papers: which words are rising?"></picture></summary>
 <br>
 
 <picture><img src="./docs/readme/papers.svg" width="560" alt="Between 2015 and 2016 the word imaging goes from none of the papers to all of them, and the word array does the opposite."></picture>
