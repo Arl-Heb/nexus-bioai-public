@@ -132,13 +132,13 @@ function papers() {
 
 export const ENGINES = [
   { slug: "biomarkers", name: "Biomarkers", ask: "Which genes differ?", says: "Four genes that differ between the groups", draw: biomarkers, alt: "Four genes, with a dot for every sample. The average for cases sits above or below the average for controls each time." },
-  { slug: "survival", name: "Survival", ask: "How long until it happens?", says: "One gene stands out for higher risk", draw: survival, alt: "Eleven genes and how much each raises or lowers the risk. Only SYN00042 stands out clearly." },
+  { slug: "survival", name: "Survival", ask: "How long does it take?", says: "One gene stands out for higher risk", draw: survival, alt: "Eleven genes and how much each raises or lowers the risk. Only SYN00042 stands out clearly." },
   { slug: "microbiome", name: "Microbiome", ask: "Which microbes changed?", says: "Ten microbes stand out", draw: microbiome, alt: "Twenty-five microbes, from most raised in cases to most raised in controls. Ten are coloured because the change is unlikely to be chance." },
   { slug: "imaging", name: "Imaging", ask: "What is in the picture?", says: "Every cell found, ringed and measured", draw: imaging, alt: "A made-up microscope image. A ring is drawn round each of 22 cells, then the largest and smallest are given in square microns." },
   { slug: "proteins", name: "Protein sequences", ask: "Which ones are related?", says: "Twenty proteins sort into five families", draw: proteins, alt: "Twenty dots gather into five small groups of four, joined by lines." },
-  { slug: "structures", name: "Protein structures", ask: "Do they fold the same way?", says: "Two proteins, laid one over the other", draw: structures, alt: "Two folded protein chains slide together and turn until one lies over the other." },
-  { slug: "compounds", name: "Compounds", ask: "What do they have in common?", says: "Thirty-six compounds, five shared cores", draw: compounds, alt: "Thirty-six dots stack into five piles, each above a drawing of the chemical core those compounds share." },
-  { slug: "papers", name: "Research papers", ask: "What are people writing about?", says: "One word rises as another fades", draw: papers, alt: "Between 2015 and 2016 the word imaging goes from none of the papers to all of them, and the word array does the opposite." },
+  { slug: "structures", name: "Protein structures", ask: "Do they fold alike?", says: "Two proteins, laid one over the other", draw: structures, alt: "Two folded protein chains slide together and turn until one lies over the other." },
+  { slug: "compounds", name: "Compounds", ask: "What do they share?", says: "Thirty-six compounds, five shared cores", draw: compounds, alt: "Thirty-six dots stack into five piles, each above a drawing of the chemical core those compounds share." },
+  { slug: "papers", name: "Research papers", ask: "Which words are rising?", says: "One word rises as another fades", draw: papers, alt: "Between 2015 and 2016 the word imaging goes from none of the papers to all of them, and the word array does the opposite." },
 ];
 
 export const figure = engine => {
@@ -157,8 +157,9 @@ const ICONS = {
   papers: [[8, 36, 1], [17, 29, 1], [26, 22, 1], [35, 15, 1], [44, 8, 1], [8, 8, 0], [44, 36, 0]],
 };
 
+// narrow enough to sit beside GitHub's little triangle on a phone
 export const button = ({ slug, name, ask }) => picture({
-  w: 360, h: 66, title: name,
-  art: `<rect x=".75" y=".75" width="358.5" height="64.5" rx="9.5" fill="none" stroke="${PALE}" stroke-width="1.5"/><g transform="translate(14 11)">${ICONS[slug].map(([x, y, group, r = 3.6]) => `<circle cx="${x}" cy="${y}" r="${r}" fill="${GROUP[group]}"/>`).join("")}</g>`
-    + text(80, 29, 20, name, BOLD) + `<text x="80" y="51" font-size="16" fill="${SOFT}">${ask}</text><path d="M326 29l8 8 8-8" fill="none" stroke="${INK}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>`,
+  w: 286, h: 66, title: name,
+  art: `<rect x=".75" y=".75" width="284.5" height="64.5" rx="9.5" fill="none" stroke="${PALE}" stroke-width="1.5"/><g transform="translate(10 11)">${ICONS[slug].map(([x, y, group, r = 3.6]) => `<circle cx="${x}" cy="${y}" r="${r}" fill="${GROUP[group]}"/>`).join("")}</g>`
+    + text(70, 29, 20, name, BOLD) + `<text x="70" y="51" font-size="16" fill="${SOFT}">${ask}</text><path d="M254 29l8 8 8-8" fill="none" stroke="${INK}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>`,
 });
