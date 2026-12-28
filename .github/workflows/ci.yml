@@ -36,7 +36,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.2
-      - run: sudo apt-get update && sudo apt-get install -y ncbi-blast+ hmmer
+      # Carlito is the font the burned-in text tests were measured with
+      - run: sudo apt-get update && sudo apt-get install -y ncbi-blast+ hmmer fonts-crosextra-carlito
       - run: uv sync --locked
       - run: uv run ruff check .
       - run: uv run ruff format --check .
