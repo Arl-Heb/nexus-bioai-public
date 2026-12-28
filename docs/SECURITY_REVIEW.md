@@ -194,7 +194,7 @@ allows, and an upload loop could fill the disk until PostgreSQL itself stopped w
 - A refusal answers 429 with `Retry-After`, rounded up so that a client that waits exactly that long
   is let through. The response repeats no part of the request.
 - The limit is per process. Two uvicorn workers allow twice the rate between them. This is written
-  down in the module and in the README, because a limit that is quietly weaker than it looks is
+  down in the module and in the guide, because a limit that is quietly weaker than it looks is
   worse than none; a deployment that needs an exact global rate sets it at the proxy.
 - The storage quota is checked after staging and before anything is promoted, so a dataset that
   would cross the ceiling leaves no files behind: the staging directory is removed with the rest of

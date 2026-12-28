@@ -322,7 +322,7 @@ A shared counter in PostgreSQL or Redis would give an exact global rate and woul
 into a write to something else, including the requests that are about to be refused. The purpose
 here is to stop a loop or a careless script from flooding the API, and a per-process bucket does
 that. The cost is that N worker processes allow N times the rate, which is written down in the
-module, the README and the security review rather than left to be discovered.
+module, the guide and the security review rather than left to be discovered.
 
 ## 38. The storage quota counts de-duplicated bytes and is checked before promotion
 
